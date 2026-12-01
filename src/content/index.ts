@@ -1,3 +1,6 @@
+import { DEFAULT_PREFERENCES } from '../core/preferences';
+import { watchPreferences } from '../shared/preferences';
+import { applyDisplayPreferences } from './display';
 import { createShortBadges } from './short-badges';
 import { EMPTY_SCHEDULE, getScheduleStatus, SCHEDULE_KEY, type ScheduleState, type ScheduledStartResponse } from '../core/schedule';
 import {
@@ -20,6 +23,8 @@ import {
 } from '../core/types';
 import { webext } from '../shared/webext';
 import { closeTopbarPopover, openTopbarPopover, syncTopbarControl, tickTopbarUI } from './topbar';
+
+let preferences = DEFAULT_PREFERENCES;
 
 const STATE_KEY = 'ytTimeFitSessionState';
 const AUTOPLAY_HELP_URL = 'https://support.google.com/youtube/answer/6327615';
@@ -1296,7 +1301,7 @@ function runFullSweep(): void {
 }
 
 function syncHoverPreviewPolicy(): void {
-  const enabled = persistedState.policy.disableHoverPreviews;
+  const enabled = persistedState.policy.disableHoverPreviews || preferences.thumbnailMode !== 'normal';
 
   if (enabled) {
     document.documentElement.setAttribute('data-timetube-disable-hover-previews', 'true');
@@ -1317,7 +1322,7 @@ function attachHoverPreviewPlaybackGuard(): void {
     'play',
     (event) => {
       if (
-        !persistedState.policy.disableHoverPreviews
+        !persistedState.policy.disableHoverPreviews && preferences.thumbnailMode === 'normal'
       ) {
         return;
       }
@@ -1396,6 +1401,12 @@ async function mountYouTubeFilterHost(): Promise<void> {
     .catch(() => ({} as { [SCHEDULE_KEY]?: ScheduleState }));
   if (!scheduleChanged) schedule = storedSchedule[SCHEDULE_KEY] ?? EMPTY_SCHEDULE;
 
+  const stopPreferences = watchPreferences((value) => {
+    preferences = value;
+    applyDisplayPreferences(value);
+    runFullSweep();
+  });
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) stopPreferences(); });
   attachModalInputBlocker();
   attachShortClickInterceptor();
   attachDocumentMediaListeners();

@@ -1,3 +1,4 @@
+import { mountPreferencesControls } from '../shared/preferences';
 import { formatMs } from '../shared/clock';
 import { initSchedulePopup, renderSchedule, startScheduledSession } from './schedule';
 import { getDefaultEndTime } from '../core/duration';
@@ -108,6 +109,7 @@ async function syncPolicy(): Promise<void> {
 }
 
 async function initPopup(): Promise<void> {
+  mountPreferencesControls(document.querySelector<HTMLElement>('.tt-menu')!);
   webext.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes[STATE_KEY]?.newValue) return;
     renderState(changes[STATE_KEY].newValue as PersistedSessionState);

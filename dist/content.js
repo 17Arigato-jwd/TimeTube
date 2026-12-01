@@ -1,5 +1,77 @@
 "use strict";
 (() => {
+  // src/core/preferences.ts
+  var PREFERENCES_KEY = "timeTubePreferences";
+  var DEFAULT_PREFERENCES = { version: 1, thumbnailMode: "normal" };
+  function normalizePreferences(value) {
+    const raw = value && typeof value === "object" ? value : {};
+    return { version: 1, thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  }
+
+  // src/shared/webext.ts
+  var rawApi = globalThis.browser ?? globalThis.chrome;
+  var webext = rawApi;
+
+  // src/shared/preferences.ts
+  async function updatePreferences(patch) {
+    const result = await webext.runtime.sendMessage({ type: "UPDATE_PREFERENCES", patch });
+    if ("error" in result) throw new Error(result.error);
+    return normalizePreferences(result);
+  }
+  function watchPreferences(render) {
+    let changed = false;
+    let alive = true;
+    const listener = (changes, area) => {
+      if (area === "local" && changes[PREFERENCES_KEY]) {
+        changed = true;
+        render(normalizePreferences(changes[PREFERENCES_KEY].newValue));
+      }
+    };
+    webext.storage.onChanged.addListener(listener);
+    void webext.storage.local.get(PREFERENCES_KEY).then((stored) => {
+      if (!changed && alive) render(normalizePreferences(stored[PREFERENCES_KEY]));
+    }).catch(() => {
+      if (!changed && alive) render(normalizePreferences(null));
+    });
+    return () => {
+      alive = false;
+      webext.storage.onChanged.removeListener(listener);
+    };
+  }
+  function mountPreferencesControls(root, prefix = "tt") {
+    const section = document.createElement("section");
+    section.className = `${prefix}-section`;
+    section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
+    <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
+    <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <p data-preference-error role="alert" hidden></p>`;
+    root.append(section);
+    const select = section.querySelector("[data-thumbnails]");
+    const error = section.querySelector("[data-preference-error]");
+    const stop = watchPreferences((prefs) => {
+      select.value = prefs.thumbnailMode;
+    });
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await updatePreferences({ thumbnailMode: select.value });
+        error.hidden = true;
+      } catch {
+        error.textContent = "Could not save display preferences. Try again.";
+        error.hidden = false;
+      } finally {
+        select.disabled = false;
+      }
+    });
+    window.addEventListener("pagehide", stop, { once: true });
+  }
+
+  // src/content/display.ts
+  function applyDisplayPreferences(preferences2) {
+    if (preferences2.thumbnailMode === "normal") document.documentElement.removeAttribute("data-timetube-thumbnails");
+    else document.documentElement.setAttribute("data-timetube-thumbnails", preferences2.thumbnailMode);
+  }
+
   // src/core/duration.ts
   function parseDurationText(raw) {
     if (!raw) return null;
@@ -475,10 +547,6 @@
     policy: { ...DEFAULT_POLICY }
   };
 
-  // src/shared/webext.ts
-  var rawApi = globalThis.browser ?? globalThis.chrome;
-  var webext = rawApi;
-
   // src/shared/clock.ts
   function formatMs(ms) {
     const totalSec = Math.max(0, Math.ceil(ms / 1e3));
@@ -721,6 +789,7 @@
       <span aria-hidden="true"></span>
     </button>
   `;
+    mountPreferencesControls(pop, "yt-tt");
     renderScheduleStrip = bindScheduleStrip(pop.querySelector("#yt-tt-schedule-strip"));
     const scheduleButton = pop.querySelector("#yt-tt-schedule-open");
     scheduleButton.querySelector("span").style.maskImage = `url("${webext.runtime.getURL("assets/material/chevron_right.svg")}")`;
@@ -1031,6 +1100,7 @@
   }
 
   // src/content/index.ts
+  var preferences = DEFAULT_PREFERENCES;
   var STATE_KEY = "ytTimeFitSessionState";
   var AUTOPLAY_HELP_URL = "https://support.google.com/youtube/answer/6327615";
   var SWEEP_INTERVAL_MS = 4e3;
@@ -2066,7 +2136,7 @@
     nudgeInfiniteScrollIfSparse(visibleRegularCount);
   }
   function syncHoverPreviewPolicy() {
-    const enabled = persistedState.policy.disableHoverPreviews;
+    const enabled = persistedState.policy.disableHoverPreviews || preferences.thumbnailMode !== "normal";
     if (enabled) {
       document.documentElement.setAttribute("data-timetube-disable-hover-previews", "true");
       document.querySelectorAll(
@@ -2082,7 +2152,7 @@
     document.addEventListener(
       "play",
       (event) => {
-        if (!persistedState.policy.disableHoverPreviews) {
+        if (!persistedState.policy.disableHoverPreviews && preferences.thumbnailMode === "normal") {
           return;
         }
         const target = event.target;
@@ -2144,6 +2214,14 @@
     });
     const storedSchedule = await webext.storage.local.get(SCHEDULE_KEY).catch(() => ({}));
     if (!scheduleChanged) schedule = storedSchedule[SCHEDULE_KEY] ?? EMPTY_SCHEDULE;
+    const stopPreferences = watchPreferences((value) => {
+      preferences = value;
+      applyDisplayPreferences(value);
+      runFullSweep();
+    });
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) stopPreferences();
+    });
     attachModalInputBlocker();
     attachShortClickInterceptor();
     attachDocumentMediaListeners();

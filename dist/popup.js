@@ -1,3 +1,68 @@
+// src/core/preferences.ts
+var PREFERENCES_KEY = "timeTubePreferences";
+function normalizePreferences(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  return { version: 1, thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+}
+
+// src/shared/webext.ts
+var rawApi = globalThis.browser ?? globalThis.chrome;
+var webext = rawApi;
+
+// src/shared/preferences.ts
+async function updatePreferences(patch) {
+  const result = await webext.runtime.sendMessage({ type: "UPDATE_PREFERENCES", patch });
+  if ("error" in result) throw new Error(result.error);
+  return normalizePreferences(result);
+}
+function watchPreferences(render) {
+  let changed = false;
+  let alive = true;
+  const listener = (changes, area) => {
+    if (area === "local" && changes[PREFERENCES_KEY]) {
+      changed = true;
+      render(normalizePreferences(changes[PREFERENCES_KEY].newValue));
+    }
+  };
+  webext.storage.onChanged.addListener(listener);
+  void webext.storage.local.get(PREFERENCES_KEY).then((stored) => {
+    if (!changed && alive) render(normalizePreferences(stored[PREFERENCES_KEY]));
+  }).catch(() => {
+    if (!changed && alive) render(normalizePreferences(null));
+  });
+  return () => {
+    alive = false;
+    webext.storage.onChanged.removeListener(listener);
+  };
+}
+function mountPreferencesControls(root, prefix = "tt") {
+  const section = document.createElement("section");
+  section.className = `${prefix}-section`;
+  section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
+    <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
+    <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <p data-preference-error role="alert" hidden></p>`;
+  root.append(section);
+  const select = section.querySelector("[data-thumbnails]");
+  const error = section.querySelector("[data-preference-error]");
+  const stop = watchPreferences((prefs) => {
+    select.value = prefs.thumbnailMode;
+  });
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      await updatePreferences({ thumbnailMode: select.value });
+      error.hidden = true;
+    } catch {
+      error.textContent = "Could not save display preferences. Try again.";
+      error.hidden = false;
+    } finally {
+      select.disabled = false;
+    }
+  });
+  window.addEventListener("pagehide", stop, { once: true });
+}
+
 // src/shared/clock.ts
 function formatMs(ms) {
   const totalSec = Math.max(0, Math.ceil(ms / 1e3));
@@ -352,10 +417,6 @@ function bindScheduleStrip(strip) {
   };
 }
 
-// src/shared/webext.ts
-var rawApi = globalThis.browser ?? globalThis.chrome;
-var webext = rawApi;
-
 // src/popup/schedule.ts
 var schedule = EMPTY_SCHEDULE;
 var pendingSpec = null;
@@ -576,6 +637,7 @@ async function syncPolicy() {
   });
 }
 async function initPopup() {
+  mountPreferencesControls(document.querySelector(".tt-menu"));
   webext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes[STATE_KEY]?.newValue) return;
     renderState(changes[STATE_KEY].newValue);

@@ -1,3 +1,4 @@
+import { mountPreferencesControls } from '../shared/preferences';
 import { videoLengthError, formatVideoRange } from '../core/policy';
 import { EMPTY_SCHEDULE, type ScheduleState, type ScheduledStartResponse } from '../core/schedule';
 import { bindScheduleStrip } from '../shared/schedule-strip';
@@ -192,6 +193,7 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
     </button>
   `;
 
+  mountPreferencesControls(pop, 'yt-tt');
   renderScheduleStrip = bindScheduleStrip(pop.querySelector<HTMLElement>('#yt-tt-schedule-strip')!);
   const scheduleButton = pop.querySelector<HTMLButtonElement>('#yt-tt-schedule-open')!;
   scheduleButton.querySelector('span')!.style.maskImage =
