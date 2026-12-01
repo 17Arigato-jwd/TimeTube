@@ -7,8 +7,19 @@ function formatMs(ms) {
 }
 
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
+function formatVideoRange(spec) {
+  return spec.minMinutes ? `${spec.minMinutes}\u2013${spec.maxMinutes}m` : `\u2264 ${spec.maxMinutes}m`;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {
@@ -526,7 +537,7 @@ function renderState(state) {
     statusPill.className = status === "paused" ? "tt-status tt-status-paused" : "tt-status tt-status-active";
     activeBanner.classList.remove("hidden");
     if (state.spec?.mode === "maxLength") {
-      remainingDisplay.textContent = `\u2264 ${state.spec.maxMinutes}m`;
+      remainingDisplay.textContent = formatVideoRange(state.spec);
       extendBtn.classList.add("hidden");
     } else {
       remainingDisplay.textContent = remainingMs !== null ? formatMs(remainingMs) : "--:--";
@@ -598,7 +609,14 @@ async function initPopup() {
     } else if (selectedMode === "until") {
       spec = { mode: "until", endTime: untilInput.value || getDefaultEndTime() };
     } else {
-      spec = { mode: "maxLength", maxMinutes: Math.max(1, Number(maxLengthInput.value) || 15) };
+      const minMinutes = Number(document.getElementById("min-length-mins").value);
+      const maxMinutes = Number(maxLengthInput.value);
+      const error = videoLengthError(minMinutes, maxMinutes);
+      const message = document.getElementById("session-start-error");
+      message.textContent = error ?? "";
+      message.classList.toggle("hidden", !error);
+      if (error) return;
+      spec = { mode: "maxLength", maxMinutes, minMinutes };
     }
     await startScheduledSession(spec);
   });

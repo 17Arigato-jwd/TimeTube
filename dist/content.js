@@ -158,6 +158,15 @@
   }
 
   // src/core/policy.ts
+  function videoLengthError(min, max) {
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+      return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+    }
+    return min > max ? "Minimum video length cannot exceed the maximum." : null;
+  }
+  function formatVideoRange(spec) {
+    return spec.minMinutes ? `${spec.minMinutes}\u2013${spec.maxMinutes}m` : `\u2264 ${spec.maxMinutes}m`;
+  }
   function computeRemainingMs(state, nowMs) {
     if (!state.spec || state.spec.mode === "maxLength") {
       return null;
@@ -250,7 +259,8 @@
       }
       return snapshot.policy.unknownDuration === "hide" ? failAction : "allow";
     }
-    if (candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
+    const minimum = snapshot.spec?.mode === "maxLength" ? (snapshot.spec.minMinutes ?? 0) * 60 : 0;
+    if (candidate.durationSeconds < minimum || candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
       return failAction;
     }
     return "allow";
@@ -643,6 +653,9 @@
           <span>Max video length (min)</span>
           <input id="yt-tt-max-mins" type="number" min="1" max="240" value="15" class="yt-tt-input" />
         </label>
+        <label class="yt-tt-field-row"><span>Min video length (min)</span>
+          <input id="yt-tt-min-mins" type="number" min="0" max="240" value="0" class="yt-tt-input" aria-label="Minimum video length in minutes, zero disables the minimum" />
+        </label>
       </div>
 
       <button id="yt-tt-start" aria-describedby="yt-tt-start-message" type="button" class="yt-tt-pill-btn yt-tt-pill-primary yt-tt-full">Start session</button>
@@ -671,7 +684,7 @@
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Videos over limit</span>
+        <span>Videos outside limits</span>
         <select id="yt-tt-exceed-action" class="yt-tt-select">
           <option value="hide">Hide</option>
           <option value="dim">Dim</option>
@@ -771,14 +784,22 @@
     pop.querySelector("#yt-tt-start")?.addEventListener("click", async () => {
       const countdownVal = Number(countdownInput?.value || 25);
       const untilVal = pop.querySelector("#yt-tt-until-time")?.value || getDefaultEndTime();
-      const maxVal = Number(pop.querySelector("#yt-tt-max-mins")?.value || 15);
+      const maxVal = Number(pop.querySelector("#yt-tt-max-mins")?.value);
+      const minVal = Number(pop.querySelector("#yt-tt-min-mins")?.value);
       let spec;
       if (selectedMode === "countdown") {
         spec = { mode: "countdown", durationMinutes: Math.max(1, countdownVal) };
       } else if (selectedMode === "until") {
         spec = { mode: "until", endTime: untilVal };
       } else {
-        spec = { mode: "maxLength", maxMinutes: Math.max(1, maxVal) };
+        const error = videoLengthError(minVal, maxVal);
+        if (error) {
+          const message = pop.querySelector("#yt-tt-start-message");
+          message.textContent = error;
+          message.hidden = false;
+          return;
+        }
+        spec = { mode: "maxLength", maxMinutes: maxVal, minMinutes: minVal };
       }
       const status = pop.querySelector("#yt-tt-start-message");
       status.hidden = true;
@@ -954,7 +975,7 @@
         pill.className = status === "paused" ? "yt-tt-status yt-tt-status-paused" : "yt-tt-status yt-tt-status-active";
         activeBanner.classList.remove("yt-tt-hidden");
         if (state.spec?.mode === "maxLength") {
-          remainingEl.textContent = `\u2264 ${state.spec.maxMinutes}m`;
+          remainingEl.textContent = formatVideoRange(state.spec);
           extendBtn.classList.add("yt-tt-hidden");
         } else {
           remainingEl.textContent = remainingMs !== null ? formatMs(remainingMs) : "--:--";
