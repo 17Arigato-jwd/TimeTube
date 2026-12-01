@@ -33,6 +33,7 @@ export interface WebExtApi {
     setBadgeBackgroundColor(details: { color: string }): Promise<void> | void;
   };
   tabs: {
+    create(properties: { url: string }): Promise<unknown>;
     query(queryInfo: { url?: string | string[] }): Promise<Array<{ id?: number; url?: string }>>;
     sendMessage<T = unknown>(tabId: number, message: unknown): Promise<T>;
     onRemoved?: {

@@ -1,3 +1,10 @@
+import { startActivityTracker } from './tracker';
+import { videoCards } from './cards';
+import { applyChannelPreferences } from './channels';
+import { DEFAULT_PREFERENCES } from '../core/preferences';
+import { watchPreferences } from '../shared/preferences';
+import { applyDisplayPreferences } from './display';
+import { createShortBadges } from './short-badges';
 import { EMPTY_SCHEDULE, getScheduleStatus, SCHEDULE_KEY, type ScheduleState, type ScheduledStartResponse } from '../core/schedule';
 import {
   extractShortIdFromHref,
@@ -20,22 +27,13 @@ import {
 import { webext } from '../shared/webext';
 import { closeTopbarPopover, openTopbarPopover, syncTopbarControl, tickTopbarUI } from './topbar';
 
+let preferences = DEFAULT_PREFERENCES;
+
 const STATE_KEY = 'ytTimeFitSessionState';
 const AUTOPLAY_HELP_URL = 'https://support.google.com/youtube/answer/6327615';
 const SWEEP_INTERVAL_MS = 4_000;
 
-const VIDEO_CARD_SELECTORS = [
-  'ytd-rich-item-renderer',
-  'ytd-video-renderer',
-  'ytd-compact-video-renderer',
-  'ytd-grid-video-renderer',
-  'yt-lockup-view-model',
-  'ytm-shorts-lockup-view-model',
-  'ytm-shorts-lockup-view-model-v2',
-  'ytd-reel-item-renderer',
-  'ytm-video-with-context-renderer',
-  'ytm-compact-video-renderer',
-].join(', ');
+
 
 const DURATION_BADGE_SELECTORS = [
   'ytd-thumbnail-overlay-time-status-renderer #text',
@@ -80,8 +78,10 @@ let lastDirectCheckedVideoId: string | null = null;
 let acceptedEarlyCutoffVideoId: string | null = null;
 
 const resolvedShortDurations = new Map<string, number>();
-const pendingShortIds = new Set<string>();
-let shortObserver: IntersectionObserver | null = null;
+const shortBadges = createShortBadges(resolvedShortDurations, async (videoId) => {
+  const response = await webext.runtime.sendMessage<{ durationSeconds: number | null }>({ type: 'FETCH_SHORT_DURATION', videoId });
+  return response?.durationSeconds ?? null;
+}, () => scheduleDebouncedSweep());
 let mutationObserver: MutationObserver | null = null;
 let sweepTimer: number | null = null;
 let exactExpiryTimer: number | null = null;
@@ -701,7 +701,7 @@ function renderExpiredTakeover(): void {
   clearEarlyCutoffBar();
 
   mutationObserver?.disconnect();
-  shortObserver?.disconnect();
+  shortBadges.disconnect();
 
   if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
     try {
@@ -961,66 +961,6 @@ function extractCandidateFromCard(card: HTMLElement): { candidate: VideoCandidat
   };
 }
 
-function renderShortDurationBadge(card: HTMLElement, durationSeconds: number): void {
-  if (!persistedState.policy.showShortDurationBadges) return;
-  const thumb =
-    card.querySelector<HTMLElement>(
-      'a[href*="/shorts/"], ytd-thumbnail, .shortsLockupViewModelHostThumbnailContainer',
-    ) ?? card;
-
-  let badge = thumb.querySelector<HTMLElement>('.yt-timefit-short-duration');
-  if (!badge) {
-    if (getComputedStyle(thumb).position === 'static') {
-      thumb.style.position = 'relative';
-    }
-    badge = document.createElement('span');
-    badge.className = 'yt-timefit-short-duration';
-    thumb.appendChild(badge);
-  }
-  badge.textContent = formatDurationBadge(durationSeconds);
-}
-
-function ensureShortObserver(): IntersectionObserver {
-  if (shortObserver) return shortObserver;
-  shortObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const card = entry.target as HTMLElement;
-        const shortId = card.getAttribute('data-ytb-short-id');
-        if (!shortId) continue;
-        shortObserver?.unobserve(card);
-
-        if (resolvedShortDurations.has(shortId)) {
-          renderShortDurationBadge(card, resolvedShortDurations.get(shortId)!);
-          continue;
-        }
-        if (pendingShortIds.has(shortId)) continue;
-        pendingShortIds.add(shortId);
-
-        webext.runtime
-          .sendMessage<{ videoId: string; durationSeconds: number | null }>({
-            type: 'FETCH_SHORT_DURATION',
-            videoId: shortId,
-          })
-          .then((res) => {
-            pendingShortIds.delete(shortId);
-            if (res && typeof res.durationSeconds === 'number') {
-              resolvedShortDurations.set(shortId, res.durationSeconds);
-              renderShortDurationBadge(card, res.durationSeconds);
-              runFullSweep();
-            }
-          })
-          .catch(() => {
-            pendingShortIds.delete(shortId);
-          });
-      }
-    },
-    { rootMargin: '200px' },
-  );
-  return shortObserver;
-}
-
 function restoreAllCards(): void {
   const cards = document.querySelectorAll<HTMLElement>('[data-ytb-filtered]');
   for (const card of cards) {
@@ -1031,6 +971,7 @@ function restoreAllCards(): void {
 }
 
 function nudgeInfiniteScrollIfSparse(visibleRegularVideos: number): void {
+  if (preferences.focused || preferences.allowlistOnly || preferences.blocklist.length) return;
   if (isWatchPage() || isShortsPage()) return;
   if (visibleRegularVideos >= 6) {
     consecutiveScrollNudges = 0;
@@ -1259,7 +1200,9 @@ function maybeShowLastExpiredNotice(): void {
 
 function runFullSweep(): void {
   scheduleBlocked = scheduleRestrictsAccess();
+  applyDisplayPreferences(preferences);
   syncHoverPreviewPolicy();
+  applyChannelPreferences(preferences);
   const snapshot = getCurrentSnapshot();
 
   if (expiredScreenRendered && snapshot.status !== 'expired') {
@@ -1293,10 +1236,7 @@ function runFullSweep(): void {
     return;
   }
 
-  // Remove existing Short duration pills immediately when user toggles them off
-  if (!persistedState.policy.showShortDurationBadges) {
-    document.querySelectorAll('.yt-timefit-short-duration').forEach((el) => el.remove());
-  }
+  shortBadges.scan(persistedState.policy.showShortDurationBadges, snapshot.status === 'active' || snapshot.status === 'paused');
 
   // Hide in-player video recommendations & endscreen cards when < 30 seconds remain
   const hideEndscreen =
@@ -1326,31 +1266,18 @@ function runFullSweep(): void {
     clearEarlyCutoffBar();
   }
 
-  const cards = document.querySelectorAll<HTMLElement>(VIDEO_CARD_SELECTORS);
-  const observer = ensureShortObserver();
+  const cards = videoCards();
   let visibleSidebarCount = 0;
   let visibleRegularCount = 0;
 
   for (const card of cards) {
-    if (card.parentElement?.closest(VIDEO_CARD_SELECTORS)) {
-      continue;
-    }
 
-    const { candidate, shortId } = extractCandidateFromCard(card);
-    if (shortId) {
-      card.setAttribute('data-ytb-short-id', shortId);
-      const cached = resolvedShortDurations.get(shortId);
-      if (cached !== undefined) {
-        renderShortDurationBadge(card, cached);
-      } else {
-        observer.observe(card);
-      }
-    }
+    const { candidate } = extractCandidateFromCard(card);
 
     const verdict = evaluateVideoCandidate(candidate, snapshot);
     if (verdict === 'allow') {
       card.removeAttribute('data-ytb-filtered');
-      if (candidate.kind === 'video') {
+      if (candidate.kind === 'video' && !card.hasAttribute('data-timetube-channel-hidden')) {
         visibleRegularCount += 1;
       }
       if (card.closest('#related, #secondary')) {
@@ -1366,7 +1293,7 @@ function runFullSweep(): void {
 }
 
 function syncHoverPreviewPolicy(): void {
-  const enabled = persistedState.policy.disableHoverPreviews;
+  const enabled = persistedState.policy.disableHoverPreviews || preferences.thumbnailMode !== 'normal';
 
   if (enabled) {
     document.documentElement.setAttribute('data-timetube-disable-hover-previews', 'true');
@@ -1387,7 +1314,7 @@ function attachHoverPreviewPlaybackGuard(): void {
     'play',
     (event) => {
       if (
-        !persistedState.policy.disableHoverPreviews
+        !persistedState.policy.disableHoverPreviews && preferences.thumbnailMode === 'normal'
       ) {
         return;
       }
@@ -1466,9 +1393,16 @@ async function mountYouTubeFilterHost(): Promise<void> {
     .catch(() => ({} as { [SCHEDULE_KEY]?: ScheduleState }));
   if (!scheduleChanged) schedule = storedSchedule[SCHEDULE_KEY] ?? EMPTY_SCHEDULE;
 
+  const stopPreferences = watchPreferences((value) => {
+    preferences = value;
+    applyDisplayPreferences(value);
+    runFullSweep();
+  });
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) stopPreferences(); });
   attachModalInputBlocker();
   attachShortClickInterceptor();
   attachDocumentMediaListeners();
+  startActivityTracker(getActivePlayerVideo);
   attachHoverPreviewPlaybackGuard();
   runFullSweep();
 
@@ -1593,7 +1527,7 @@ async function mountYouTubeFilterHost(): Promise<void> {
     if (seekOverrunTimer !== null) window.clearTimeout(seekOverrunTimer);
     if (modalTimerInterval !== null) window.clearInterval(modalTimerInterval);
     mutationObserver?.disconnect();
-    shortObserver?.disconnect();
+    shortBadges.disconnect();
   });
 }
 

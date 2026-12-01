@@ -1,6 +1,258 @@
+// src/core/tracker.ts
+var CONTENT_KINDS = ["video", "short", "livestream", "post", "game"];
+var SAMPLE_TTL = 5e3;
+function dateKey(time) {
+  const date = new Date(time);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function newCursor(now) {
+  return { at: now, enabled: true, samples: {} };
+}
+function normalizeTrackedItem(value) {
+  if (!value || typeof value !== "object") return null;
+  const raw = value;
+  if (!CONTENT_KINDS.includes(raw.kind) || typeof raw.id !== "string" || !/^[a-zA-Z0-9_-]{1,150}$/.test(raw.id)) return null;
+  return { id: raw.id, kind: raw.kind, title: typeof raw.title === "string" ? raw.title.replace(/[\u0000-\u001f]/g, "").slice(0, 200) : raw.id };
+}
+function advanceTracking(cursor, now) {
+  if (!cursor.enabled || now <= cursor.at) return [];
+  const rows = [];
+  let from = cursor.at;
+  const samples2 = Object.entries(cursor.samples).filter(([, sample]) => sample.active && sample.item && sample.at <= now);
+  while (from < now) {
+    const eligible2 = samples2.filter(([, sample]) => sample.at <= from && sample.at + SAMPLE_TTL > from).sort(([keyA, a], [keyB, b]) => Number(b.visible) - Number(a.visible) || keyA.localeCompare(keyB));
+    const selected = eligible2[0]?.[1];
+    if (!selected?.item) break;
+    const midnight = new Date(from);
+    midnight.setHours(24, 0, 0, 0);
+    const until = Math.min(now, midnight.getTime(), ...eligible2.map(([, sample]) => sample.at + SAMPLE_TTL));
+    if (until <= from) break;
+    rows.push({ ...selected.item, day: dateKey(from), ms: until - from });
+    from = until;
+  }
+  return rows;
+}
+function periodStart(period, now) {
+  if (period === "all") return null;
+  const date = new Date(now);
+  if (period === "week") date.setDate(date.getDate() - (date.getDay() + 6) % 7);
+  return dateKey(date.getTime());
+}
+
+// src/shared/webext.ts
+var rawApi = globalThis.browser ?? globalThis.chrome;
+var webext = rawApi;
+
+// src/background/tracker.ts
+var database;
+var queue = Promise.resolve();
+function openDatabase() {
+  return database ??= new Promise((resolve, reject) => {
+    const request2 = indexedDB.open("TimeTubeUsage", 1);
+    request2.onupgradeneeded = () => {
+      const db = request2.result;
+      db.createObjectStore("usage", { keyPath: ["day", "kind", "id"] }).createIndex("day", "day");
+      db.createObjectStore("meta");
+    };
+    request2.onsuccess = () => {
+      request2.result.onversionchange = () => {
+        request2.result.close();
+        database = void 0;
+      };
+      resolve(request2.result);
+    };
+    request2.onerror = () => {
+      database = void 0;
+      reject(request2.error);
+    };
+  });
+}
+function request(operation) {
+  return new Promise((resolve, reject) => {
+    operation.onsuccess = () => resolve(operation.result);
+    operation.onerror = () => reject(operation.error);
+  });
+}
+function complete(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error("History could not be saved"));
+  });
+}
+async function update(message, sender) {
+  if (message.type === "OPEN_STATISTICS") {
+    await webext.tabs.create({ url: webext.runtime.getURL("popup/statistics.html") });
+    return {};
+  }
+  const tab = sender?.tab;
+  if (message.type === "TRACK_ACTIVITY" && (tab?.id === void 0 || typeof message.documentId !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(message.documentId))) return {};
+  if (message.type === "SET_TRACKING" && typeof message.enabled !== "boolean") throw new Error("Invalid tracking setting");
+  const db = await openDatabase();
+  const transaction = db.transaction(["usage", "meta"], "readwrite");
+  const done = complete(transaction);
+  const meta = transaction.objectStore("meta");
+  const usage = transaction.objectStore("usage");
+  try {
+    const now = Date.now();
+    let cursor = await request(meta.get("cursor")) ?? newCursor(now);
+    if (message.type === "CLEAR_STATISTICS") {
+      usage.clear();
+      cursor = { ...newCursor(now), enabled: cursor.enabled };
+    } else {
+      for (const row of advanceTracking(cursor, now)) {
+        const previous = await request(usage.get([row.day, row.kind, row.id]));
+        usage.put({ ...row, ms: (previous?.ms ?? 0) + row.ms });
+      }
+      cursor.at = now;
+      for (const [key, sample] of Object.entries(cursor.samples)) if (now - sample.at >= SAMPLE_TTL || sample.at > now) delete cursor.samples[key];
+      if (message.type === "SET_TRACKING") {
+        cursor.enabled = message.enabled;
+        cursor.samples = {};
+      }
+      if (message.type === "TRACK_ACTIVITY" && cursor.enabled) {
+        const key = `${tab.id}:${message.documentId}`;
+        for (const existing of Object.keys(cursor.samples)) if (existing.startsWith(`${tab.id}:`) && existing !== key) delete cursor.samples[existing];
+        cursor.samples[key] = { at: now, active: message.active === true, visible: message.visible === true, item: normalizeTrackedItem(message.item) };
+      }
+      if (message.type === "TRACKER_TAB_CLOSED") {
+        for (const key of Object.keys(cursor.samples)) if (key.startsWith(`${tab?.id}:`)) delete cursor.samples[key];
+      }
+    }
+    meta.put(cursor, "cursor");
+    await done;
+    if (message.type !== "GET_STATISTICS") return { enabled: cursor.enabled };
+    const period = message.period === "today" || message.period === "week" ? message.period : "all";
+    const from = periodStart(period, now);
+    const until = dateKey(now);
+    const read = db.transaction("usage", "readonly");
+    const items = /* @__PURE__ */ new Map();
+    await new Promise((resolve, reject) => {
+      const scan = read.objectStore("usage").index("day").openCursor(from ? IDBKeyRange.bound(from, until) : void 0);
+      scan.onerror = () => reject(scan.error);
+      scan.onsuccess = () => {
+        const entry = scan.result;
+        if (!entry) {
+          resolve();
+          return;
+        }
+        const row = entry.value;
+        if (CONTENT_KINDS.includes(row.kind) && Number.isFinite(row.ms) && row.ms > 0) {
+          const key = `${row.kind}:${row.id}`;
+          const previous = items.get(key);
+          items.set(key, { ...row, ms: (previous?.ms ?? 0) + row.ms });
+        }
+        entry.continue();
+      };
+    });
+    return { enabled: cursor.enabled, items: [...items.values()].sort((a, b) => b.ms - a.ms), period, updatedAt: now };
+  } catch (error) {
+    try {
+      transaction.abort();
+    } catch {
+    }
+    await done.catch(() => void 0);
+    throw error;
+  }
+}
+function runTrackerMessage(message, sender) {
+  const next = queue.then(() => update(message, sender));
+  queue = next.catch(() => void 0);
+  return next;
+}
+
+// src/core/channels.ts
+function channelKey(value) {
+  let text = value.trim();
+  try {
+    if (/^https?:/i.test(text)) {
+      const url = new URL(text);
+      if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+      text = url.pathname;
+    }
+    text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+  } catch {
+    return null;
+  }
+  if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+  else if (text.startsWith("@")) text = text.split("/")[0];
+  if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+  if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+  return null;
+}
+function normalizeChannels(value) {
+  if (!Array.isArray(value)) return [];
+  const entries = /* @__PURE__ */ new Map();
+  for (const item of value.slice(0, 200)) {
+    if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+    const key = channelKey(item.key);
+    if (!key) continue;
+    const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+    entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+  }
+  return [...entries.values()];
+}
+
+// src/core/preferences.ts
+var PREFERENCES_KEY = "timeTubePreferences";
+function normalizePreferences(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+}
+function patchPreferences(current, patch) {
+  if (!patch || typeof patch !== "object") throw new Error("Invalid preferences");
+  const raw = patch;
+  if (raw.thumbnailMode !== void 0 && !["normal", "hide", "generic"].includes(raw.thumbnailMode)) throw new Error("Invalid thumbnail mode");
+  for (const key of ["focused", "hideHome", "hideShorts", "hideRelated", "hideEndscreen"]) {
+    if (raw[key] !== void 0 && typeof raw[key] !== "boolean") throw new Error("Invalid layout setting");
+  }
+  if (raw.allowlistOnly !== void 0 && typeof raw.allowlistOnly !== "boolean") throw new Error("Invalid allowlist setting");
+  for (const key of ["allowlist", "blocklist"]) {
+    if (raw[key] !== void 0 && (!Array.isArray(raw[key]) || raw[key].length > 200 || normalizeChannels(raw[key]).length !== raw[key].length)) throw new Error("Use valid, unique channels (maximum 200 per list).");
+  }
+  return normalizePreferences({ ...current, ...raw });
+}
+
+// src/background/preferences.ts
+var queue2 = Promise.resolve();
+function runPreferencesMessage(message) {
+  const next = queue2.then(async () => {
+    if (message.type === "OPEN_PREFERENCES") {
+      await webext.tabs.create({ url: webext.runtime.getURL("popup/preferences.html") });
+      return {};
+    }
+    const stored = await webext.storage.local.get(PREFERENCES_KEY);
+    const current = normalizePreferences(stored[PREFERENCES_KEY]);
+    if (message.type === "GET_PREFERENCES") return current;
+    let patch = message.patch;
+    if (message.type === "ADD_CHANNEL" || message.type === "REMOVE_CHANNEL") {
+      if (message.list !== "allowlist" && message.list !== "blocklist") throw new Error("Invalid channel list");
+      const list = current[message.list];
+      if (message.type === "REMOVE_CHANNEL") patch = { [message.list]: list.filter((entry) => entry.key !== message.key) };
+      else {
+        const channel = normalizeChannels([message.channel])[0];
+        if (!channel) throw new Error("Use a YouTube channel URL, channel ID, or @handle.");
+        patch = { [message.list]: [...list.filter((entry) => entry.key !== channel.key), channel] };
+      }
+    }
+    const updated = patchPreferences(current, patch);
+    await webext.storage.local.set({ [PREFERENCES_KEY]: updated });
+    return updated;
+  });
+  queue2 = next.catch(() => void 0);
+  return next;
+}
+
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {
@@ -79,7 +331,7 @@ function validateSchedule(enabled, rules) {
     if (rule.mode !== "site" && rule.mode !== "playback") throw new Error("Choose how to count usage.");
   }
 }
-function dateKey(date) {
+function dateKey2(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
 }
 function atTime(day, time, nextDay = false) {
@@ -101,7 +353,7 @@ function timeline(state, now, daysAhead) {
     boundaries.add(day.getTime());
     const rule = state.rules.find((item) => item.days.includes(day.getDay()));
     if (!rule) continue;
-    const key = dateKey(day);
+    const key = dateKey2(day);
     if (rule.windowEnabled !== false) {
       const start = atTime(day, rule.start);
       const end = Math.max(atTime(day, rule.end, rule.end < rule.start), state.usage[key]?.closesAtOverride ?? 0);
@@ -164,7 +416,7 @@ function remaining(state, period) {
 }
 function currentPeriods(state, line, now) {
   const activeWindows = line.windows.filter((item) => includesTime(item, now));
-  const today = dateKey(new Date(now));
+  const today = dateKey2(new Date(now));
   const window = activeWindows.at(-1) ?? line.windows.find((item) => item.key === today);
   const budgets = line.budgets.filter((item) => includesTime(item, now));
   const budget = budgets.slice().sort((a, b) => remaining(state, a) - remaining(state, b))[0];
@@ -250,7 +502,7 @@ function chargeInterval(state, key, start, end) {
   recent.sort(([left], [right]) => left - right);
   const oldest = new Date(end);
   oldest.setDate(oldest.getDate() - 7);
-  const usage = Object.fromEntries(Object.entries(state.usage).filter(([key2]) => key2 >= dateKey(oldest)));
+  const usage = Object.fromEntries(Object.entries(state.usage).filter(([key2]) => key2 >= dateKey2(oldest)));
   usage[key] = { ...previous, usedMs: previous.usedMs + added, recent };
   return { ...state, usage };
 }
@@ -289,10 +541,6 @@ function resolveScheduledStart(state, spec, now, choice) {
   }
   return { kind: "start", endsAtMs, schedule: { ...state, usage } };
 }
-
-// src/shared/webext.ts
-var rawApi = globalThis.browser ?? globalThis.chrome;
-var webext = rawApi;
 
 // src/background/schedule.ts
 var samples = /* @__PURE__ */ new Map();
@@ -847,8 +1095,16 @@ function bootBackgroundSessionRuntime() {
     if (!message || typeof message !== "object" || !("type" in message)) {
       return false;
     }
-    const request = message;
-    const response = request.type === "SAVE_SCHEDULE" || request.type === "SCHEDULE_SAMPLE" || request.type === "START_SCHEDULED_SESSION" ? handleScheduleMessage(request, _sender) : handleMessage(request);
+    if (["TRACK_ACTIVITY", "GET_STATISTICS", "CLEAR_STATISTICS", "SET_TRACKING", "OPEN_STATISTICS"].includes(String(message.type))) {
+      void runTrackerMessage(message, _sender).then(sendResponse).catch(() => sendResponse({ error: "History storage is unavailable. Please retry." }));
+      return true;
+    }
+    if (message.type === "GET_PREFERENCES" || message.type === "UPDATE_PREFERENCES" || message.type === "ADD_CHANNEL" || message.type === "REMOVE_CHANNEL" || message.type === "OPEN_PREFERENCES") {
+      void runPreferencesMessage(message).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+      return true;
+    }
+    const request2 = message;
+    const response = request2.type === "SAVE_SCHEDULE" || request2.type === "SCHEDULE_SAMPLE" || request2.type === "START_SCHEDULED_SESSION" ? handleScheduleMessage(request2, _sender) : handleMessage(request2);
     response.then((res) => sendResponse(res)).catch((err) => sendResponse({ error: String(err) }));
     return true;
   });
@@ -862,7 +1118,8 @@ function bootBackgroundSessionRuntime() {
       await syncAlarmsAndBadge(state);
     }
   });
-  webext.tabs.onRemoved?.addListener(() => {
+  webext.tabs.onRemoved?.addListener((tabId) => {
+    void runTrackerMessage({ type: "TRACKER_TAB_CLOSED" }, { tab: { id: tabId } }).catch(() => void 0);
     checkYouTubeTabsForExpiredReset().catch(() => void 0);
   });
   webext.tabs.onUpdated?.addListener((_tabId, changeInfo) => {

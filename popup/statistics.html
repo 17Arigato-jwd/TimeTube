@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TimeTube viewing statistics</title><link rel="stylesheet" href="preferences.css"><link rel="stylesheet" href="statistics.css"></head>
+<body><main><h1>Your YouTube time</h1><p>Viewing statistics stay on this device. Tracking starts enabled.</p>
+<label><input type="checkbox" id="tracking-enabled" checked> Track viewing activity</label>
+<p>Videos, Shorts, and livestreams count active playback, including background playback. Posts and games count focused activity until 60 seconds without interaction. Paused, buffering, and preview playback do not count. Simultaneous activity counts once, prioritizing a visible tab.</p>
+<div class="statistics-toolbar"><label>Period <select id="period"><option value="today">Today</option><option value="week">Week</option><option value="all">All Time</option></select></label><button id="refresh">Refresh</button><button id="clear">Clear history</button></div>
+<p>Week starts Monday in your local time. Tracking measures elapsed viewing time, not the video's duration or playback speed.</p>
+<p id="statistics-status" role="status">Loading statistics…</p><section aria-labelledby="total-heading"><h2 id="total-heading">Total time</h2><strong id="total">0s</strong><div id="categories" aria-label="Time by content type"></div></section>
+<section id="item-section" hidden><button id="back">All content types</button><h2 id="item-heading"></h2><ol id="items"></ol><button id="more" hidden>Show more</button></section>
+<dialog id="clear-dialog" aria-labelledby="clear-title"><h2 id="clear-title">Clear all viewing history?</h2><p>This removes all recorded viewing statistics on this device. It cannot be undone. Your timers, schedules, and channel lists stay saved. Tracking continues if enabled.</p><button id="cancel-clear" autofocus>Cancel</button><button id="confirm-clear">Clear all history</button></dialog>
+</main><script type="module" src="../dist/statistics.js"></script></body></html>

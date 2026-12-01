@@ -1,6 +1,476 @@
 "use strict";
 (() => {
+  // src/core/tracker.ts
+  var CONTENT_KINDS = ["video", "short", "livestream", "post", "game"];
+  function normalizeTrackedItem(value) {
+    if (!value || typeof value !== "object") return null;
+    const raw = value;
+    if (!CONTENT_KINDS.includes(raw.kind) || typeof raw.id !== "string" || !/^[a-zA-Z0-9_-]{1,150}$/.test(raw.id)) return null;
+    return { id: raw.id, kind: raw.kind, title: typeof raw.title === "string" ? raw.title.replace(/[\u0000-\u001f]/g, "").slice(0, 200) : raw.id };
+  }
+
+  // src/shared/webext.ts
+  var rawApi = globalThis.browser ?? globalThis.chrome;
+  var webext = rawApi;
+
+  // src/content/tracker.ts
+  function identifyTrackedItem(path, search, title, live) {
+    if (path === "/watch") return normalizeTrackedItem({ id: new URLSearchParams(search).get("v"), kind: live ? "livestream" : "video", title });
+    for (const [pattern, kind] of [[/^\/shorts\/([^/]+)/, "short"], [/^\/post\/([^/]+)/, "post"], [/^\/playables?\/([^/]+)/, "game"]]) {
+      const match = path.match(pattern);
+      if (match) return normalizeTrackedItem({ id: match[1], kind, title });
+    }
+    return null;
+  }
+  function startActivityTracker(getVideo) {
+    const documentId = crypto.randomUUID();
+    let lastInput = Date.now();
+    let lastSent = 0;
+    let departed = false;
+    let navigating = false;
+    const sample = (leaving = false) => {
+      lastSent = Date.now();
+      const candidate = getVideo();
+      const video = candidate?.closest("#movie_player, #shorts-player, ytd-reel-video-renderer[is-active]") ? candidate : null;
+      const live = video?.duration === Infinity || Boolean(document.querySelector('.ytp-live-badge[disabled], .ytp-live-badge[aria-disabled="true"]'));
+      const title = document.querySelector("ytd-watch-metadata h1, h1.title, ytd-reel-video-renderer[is-active] h2")?.textContent?.trim() || document.title.replace(/\s*-\s*YouTube$/, "");
+      const item = identifyTrackedItem(location.pathname, location.search, title, live);
+      const media = item && ["video", "short", "livestream"].includes(item.kind);
+      const ad = Boolean(video?.closest(".ad-showing"));
+      const active = !leaving && !departed && !navigating && !!item && (media ? Boolean(video && !video.paused && !video.ended && !video.seeking && video.readyState >= 3 && !ad) : !document.hidden && document.hasFocus() && Date.now() - lastInput < 6e4);
+      void webext.runtime.sendMessage({ type: "TRACK_ACTIVITY", documentId, item, active, visible: !document.hidden && !leaving }).catch(() => void 0);
+    };
+    const heartbeat = window.setInterval(() => {
+      if (!departed) sample();
+    }, 2e3);
+    for (const name of ["pointerdown", "keydown", "wheel", "touchstart"]) document.addEventListener(name, () => {
+      lastInput = Date.now();
+    }, { passive: true });
+    for (const name of ["playing", "pause", "waiting", "seeking", "seeked", "ended"]) {
+      document.addEventListener(name, (event) => {
+        if (event.target === getVideo()) sample();
+      }, true);
+    }
+    document.addEventListener("timeupdate", (event) => {
+      if (event.target === getVideo() && Date.now() - lastSent >= 2e3) sample();
+    }, true);
+    document.addEventListener("visibilitychange", () => sample());
+    window.addEventListener("focus", () => sample());
+    window.addEventListener("blur", () => sample());
+    window.addEventListener("yt-navigate-start", () => {
+      navigating = true;
+      sample(true);
+    });
+    window.addEventListener("yt-navigate-finish", () => {
+      navigating = false;
+      sample();
+    });
+    window.addEventListener("popstate", () => {
+      navigating = false;
+      sample();
+    });
+    window.addEventListener("pagehide", (event) => {
+      sample(true);
+      departed = true;
+      if (!event.persisted) clearInterval(heartbeat);
+    });
+    window.addEventListener("pageshow", () => {
+      departed = false;
+      sample();
+    });
+    sample();
+  }
+
+  // src/content/cards.ts
+  var VIDEO_CARD_SELECTORS = [
+    "ytd-rich-item-renderer",
+    "ytd-video-renderer",
+    "ytd-compact-video-renderer",
+    "ytd-grid-video-renderer",
+    "yt-lockup-view-model",
+    "ytm-shorts-lockup-view-model",
+    "ytm-shorts-lockup-view-model-v2",
+    "ytd-reel-item-renderer",
+    "ytm-video-with-context-renderer",
+    "ytm-compact-video-renderer"
+  ].join(", ");
+  function videoCards() {
+    return [...document.querySelectorAll(VIDEO_CARD_SELECTORS)].filter((card) => !card.querySelector(VIDEO_CARD_SELECTORS));
+  }
+
+  // src/core/channels.ts
+  function channelKey(value) {
+    let text = value.trim();
+    try {
+      if (/^https?:/i.test(text)) {
+        const url = new URL(text);
+        if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+        text = url.pathname;
+      }
+      text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+    } catch {
+      return null;
+    }
+    if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+    else if (text.startsWith("@")) text = text.split("/")[0];
+    if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+    if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+    return null;
+  }
+  function normalizeChannels(value) {
+    if (!Array.isArray(value)) return [];
+    const entries = /* @__PURE__ */ new Map();
+    for (const item of value.slice(0, 200)) {
+      if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+      const key = channelKey(item.key);
+      if (!key) continue;
+      const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+      entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+    }
+    return [...entries.values()];
+  }
+  function channelAllowed(keys, allowlist, blocklist, onlyAllowed) {
+    if (!keys.length) return true;
+    const matches = (entry) => keys.some((key) => entry.key === key || entry.aliases.includes(key));
+    if (blocklist.some(matches)) return false;
+    return !onlyAllowed || allowlist.some(matches);
+  }
+
+  // src/content/channels.ts
+  function channelFromCard(card) {
+    const links = [...card.querySelectorAll('a[href*="/channel/"], a[href*="/@"]')];
+    const keys = [...new Set(links.map((link) => channelKey(link.getAttribute("href") ?? "")).filter((key2) => !!key2))];
+    if (!keys.length) return null;
+    const key = keys.find((value) => value.startsWith("UC")) ?? keys[0];
+    return { key, aliases: keys, name: links.map((link) => link.textContent?.trim()).find(Boolean)?.slice(0, 100) ?? key };
+  }
+  function applyChannelPreferences(prefs) {
+    for (const card of videoCards()) {
+      const channel = channelFromCard(card);
+      const hidden = !channelAllowed(channel?.aliases ?? [], prefs.allowlist, prefs.blocklist, prefs.allowlistOnly);
+      if (hidden) card.setAttribute("data-timetube-channel-hidden", "true");
+      else card.removeAttribute("data-timetube-channel-hidden");
+      let controls = card.querySelector(":scope > .timetube-channel-actions");
+      if (controls && controls.dataset.channel !== channel?.key) {
+        controls.remove();
+        controls = null;
+      }
+      if (!channel || controls || card.closest("a")) continue;
+      const details = document.createElement("details");
+      details.className = "timetube-channel-actions";
+      details.dataset.channel = channel.key;
+      const summary = document.createElement("summary");
+      summary.textContent = "Channel filters";
+      summary.setAttribute("aria-label", `Channel filters for ${channel.name}`);
+      details.append(summary);
+      for (const [list, label] of [["allowlist", "Allow channel"], ["blocklist", "Block channel"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          button.disabled = true;
+          try {
+            const current = channelFromCard(card);
+            if (!current) throw new Error("Channel information unavailable");
+            const result = await webext.runtime.sendMessage({ type: "ADD_CHANNEL", list, channel: current });
+            if (result?.error) throw new Error(result.error);
+            button.textContent = "Added";
+          } catch {
+            button.textContent = "Could not save. Retry";
+          } finally {
+            button.disabled = false;
+          }
+        });
+        details.append(button);
+      }
+      details.addEventListener("click", (event) => event.stopPropagation());
+      card.append(details);
+    }
+  }
+
+  // src/core/preferences.ts
+  var PREFERENCES_KEY = "timeTubePreferences";
+  var DEFAULT_PREFERENCES = { version: 1, focused: false, hideHome: false, hideShorts: true, hideRelated: true, hideEndscreen: true, thumbnailMode: "normal", allowlistOnly: false, allowlist: [], blocklist: [] };
+  function normalizePreferences(value) {
+    const raw = value && typeof value === "object" ? value : {};
+    return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  }
+
+  // src/shared/preferences.ts
+  async function updatePreferences(patch) {
+    const result = await webext.runtime.sendMessage({ type: "UPDATE_PREFERENCES", patch });
+    if ("error" in result) throw new Error(result.error);
+    return normalizePreferences(result);
+  }
+  function watchPreferences(render) {
+    let changed = false;
+    let alive = true;
+    const listener = (changes, area) => {
+      if (area === "local" && changes[PREFERENCES_KEY]) {
+        changed = true;
+        render(normalizePreferences(changes[PREFERENCES_KEY].newValue));
+      }
+    };
+    webext.storage.onChanged.addListener(listener);
+    void webext.storage.local.get(PREFERENCES_KEY).then((stored) => {
+      if (!changed && alive) render(normalizePreferences(stored[PREFERENCES_KEY]));
+    }).catch(() => {
+      if (!changed && alive) render(normalizePreferences(null));
+    });
+    return () => {
+      alive = false;
+      webext.storage.onChanged.removeListener(listener);
+    };
+  }
+  function mountPreferencesControls(root, prefix = "tt") {
+    const section = document.createElement("section");
+    section.className = `${prefix}-section`;
+    section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
+    <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
+    <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
+    <button type="button" data-open-statistics class="${prefix}-pill-btn">Viewing statistics</button>
+    <p data-preference-error role="alert" hidden></p>`;
+    root.append(section);
+    const select = section.querySelector("[data-thumbnails]");
+    const error = section.querySelector("[data-preference-error]");
+    section.querySelector("[data-open-statistics]").addEventListener("click", async () => {
+      try {
+        const result = await webext.runtime.sendMessage({ type: "OPEN_STATISTICS" });
+        if (result?.error) throw new Error(result.error);
+      } catch {
+        error.textContent = "Could not open statistics. Try again.";
+        error.hidden = false;
+      }
+    });
+    section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
+      try {
+        const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });
+        if (result?.error) throw new Error(result.error);
+      } catch {
+        error.textContent = "Could not open settings. Try again.";
+        error.hidden = false;
+      }
+    });
+    const layout = section.querySelector("[data-layout]");
+    const stop = watchPreferences((prefs) => {
+      select.value = prefs.thumbnailMode;
+      layout.value = prefs.focused ? "focused" : "regular";
+    });
+    layout.addEventListener("change", async () => {
+      layout.disabled = true;
+      try {
+        await updatePreferences({ focused: layout.value === "focused" });
+        error.hidden = true;
+      } catch {
+        error.textContent = "Could not save layout. Try again.";
+        error.hidden = false;
+      } finally {
+        layout.disabled = false;
+      }
+    });
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await updatePreferences({ thumbnailMode: select.value });
+        error.hidden = true;
+      } catch {
+        error.textContent = "Could not save display preferences. Try again.";
+        error.hidden = false;
+      } finally {
+        select.disabled = false;
+      }
+    });
+    window.addEventListener("pagehide", stop, { once: true });
+  }
+
+  // src/content/display.ts
+  function applyDisplayPreferences(preferences2) {
+    const flags = {
+      home: preferences2.hideHome && window.location.pathname === "/",
+      shorts: preferences2.hideShorts,
+      related: preferences2.hideRelated,
+      endscreen: preferences2.hideEndscreen
+    };
+    for (const [name, hidden] of Object.entries(flags)) {
+      const attribute = `data-timetube-focus-${name}`;
+      if (preferences2.focused && hidden) document.documentElement.setAttribute(attribute, "true");
+      else document.documentElement.removeAttribute(attribute);
+    }
+    if (preferences2.thumbnailMode === "normal") document.documentElement.removeAttribute("data-timetube-thumbnails");
+    else document.documentElement.setAttribute("data-timetube-thumbnails", preferences2.thumbnailMode);
+  }
+
+  // src/core/duration.ts
+  function parseDurationText(raw) {
+    if (!raw) return null;
+    const cleaned = raw.trim();
+    if (!cleaned) return null;
+    const colonMatch = cleaned.match(/\b(\d{1,2}:)?(\d{1,2}):(\d{2})\b/);
+    if (colonMatch) {
+      const parts = colonMatch[0].split(":").map((p) => Number.parseInt(p, 10));
+      if (parts.some((n) => Number.isNaN(n))) return null;
+      if (parts.length === 2) {
+        return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
+      }
+      if (parts.length === 3) {
+        return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
+      }
+    }
+    const hoursMatch = cleaned.match(/(\d+)\s+hours?\b(?!\s+ago\b)/i);
+    const minsMatch = cleaned.match(/(\d+)\s+minutes?\b(?!\s+ago\b)/i);
+    const secsMatch = cleaned.match(/(\d+)\s+seconds?\b(?!\s+ago\b)/i);
+    if (hoursMatch || minsMatch || secsMatch) {
+      const h = hoursMatch ? Number.parseInt(hoursMatch[1] ?? "0", 10) : 0;
+      const m = minsMatch ? Number.parseInt(minsMatch[1] ?? "0", 10) : 0;
+      const s = secsMatch ? Number.parseInt(secsMatch[1] ?? "0", 10) : 0;
+      return h * 3600 + m * 60 + s;
+    }
+    return null;
+  }
+  function formatDurationBadge(totalSeconds) {
+    const safe = Math.max(0, Math.round(totalSeconds));
+    const hours = Math.floor(safe / 3600);
+    const minutes = Math.floor(safe % 3600 / 60);
+    const seconds = safe % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    if (hours > 0) {
+      return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+    }
+    return `${minutes}:${pad(seconds)}`;
+  }
+  function formatApproxRemaining(remainingMs) {
+    const totalSec = Math.max(0, Math.ceil(remainingMs / 1e3));
+    if (totalSec === 0) return "0s";
+    if (totalSec < 60) return `${totalSec}s`;
+    const totalMin = totalSec / 60;
+    if (totalMin < 59.5) {
+      return `${Math.max(1, Math.round(totalMin))}m`;
+    }
+    const halfHours = Math.round(totalSec / 3600 * 2) / 2;
+    const formatted = Number.isInteger(halfHours) ? String(halfHours) : halfHours.toFixed(1);
+    return `${formatted}hr`;
+  }
+  function extractShortIdFromHref(href) {
+    const match = href.match(/\/shorts\/([a-zA-Z0-9_-]{6,})/);
+    return match?.[1] ?? null;
+  }
+  function getDefaultEndTime(nowMs = Date.now()) {
+    const d = new Date(nowMs);
+    const totalMinutes = d.getHours() * 60 + d.getMinutes();
+    const nextQuarter = (Math.floor(totalMinutes / 15) + 1) * 15 % (24 * 60);
+    const hh = String(Math.floor(nextQuarter / 60)).padStart(2, "0");
+    const mm = String(nextQuarter % 60).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  // src/content/short-badges.ts
+  var SHORT_CARD = "ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer";
+  function createShortBadges(durations, resolve, changed) {
+    const pending = /* @__PURE__ */ new Set();
+    const retryAfter = /* @__PURE__ */ new Map();
+    let enabled = false;
+    let resolving = false;
+    let observing = /* @__PURE__ */ new WeakSet();
+    const idOf = (card) => extractShortIdFromHref(card.querySelector('a[href*="/shorts/"]')?.getAttribute("href") ?? "");
+    const render = (card, id, seconds) => {
+      if (!enabled || !card.isConnected || idOf(card) !== id) return;
+      const thumb = card.querySelector('.shortsLockupViewModelHostThumbnailContainer, a[href*="/shorts/"]') ?? card;
+      let badge = thumb.querySelector(".yt-timefit-short-duration");
+      if (!badge) {
+        thumb.classList.add("yt-timefit-badge-host");
+        badge = document.createElement("span");
+        badge.className = "yt-timefit-short-duration";
+        thumb.append(badge);
+      }
+      const label = formatDurationBadge(seconds);
+      if (badge.textContent !== label) badge.textContent = label;
+      badge.dataset.videoId = id;
+      badge.setAttribute("aria-label", `Short duration ${label}`);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !resolving) continue;
+        const card = entry.target;
+        observer.unobserve(card);
+        observing.delete(card);
+        const id = idOf(card);
+        if (!id) continue;
+        const cached = durations.get(id);
+        if (cached !== void 0) {
+          render(card, id, cached);
+          continue;
+        }
+        if (pending.has(id) || (retryAfter.get(id) ?? 0) > Date.now()) continue;
+        pending.add(id);
+        void resolve(id).then((seconds) => {
+          if (seconds !== null && Number.isFinite(seconds) && seconds > 0) {
+            durations.set(id, seconds);
+            if (durations.size > 500) durations.delete(durations.keys().next().value);
+            retryAfter.delete(id);
+            render(card, id, seconds);
+            changed();
+          } else retryAfter.set(id, Date.now() + 6e4);
+        }).catch(() => retryAfter.set(id, Date.now() + 6e4)).finally(() => {
+          pending.delete(id);
+          if (retryAfter.size > 500) retryAfter.delete(retryAfter.keys().next().value);
+        });
+      }
+    }, { rootMargin: "200px" });
+    return {
+      scan(show, filterActive) {
+        enabled = show;
+        resolving = show || filterActive;
+        if (!show) {
+          document.querySelectorAll(".yt-timefit-short-duration").forEach((el) => el.remove());
+          document.querySelectorAll(".yt-timefit-badge-host").forEach((el) => el.classList.remove("yt-timefit-badge-host"));
+        }
+        if (!resolving) {
+          observer.disconnect();
+          observing = /* @__PURE__ */ new WeakSet();
+          return;
+        }
+        const cards = /* @__PURE__ */ new Set();
+        for (const link of document.querySelectorAll('a[href*="/shorts/"]')) {
+          const card = link.closest(SHORT_CARD) ?? link.closest("ytd-rich-item-renderer, yt-lockup-view-model") ?? link;
+          if (card === link) continue;
+          cards.add(card);
+        }
+        for (const card of cards) {
+          const id = idOf(card);
+          if (!id) continue;
+          card.querySelectorAll(".yt-timefit-short-duration").forEach((badge) => {
+            if (badge.dataset.videoId !== id) badge.remove();
+          });
+          const cached = durations.get(id);
+          if (cached !== void 0) render(card, id, cached);
+          else if (!observing.has(card) && !pending.has(id) && (retryAfter.get(id) ?? 0) <= Date.now()) {
+            observing.add(card);
+            observer.observe(card);
+          }
+        }
+      },
+      disconnect() {
+        observer.disconnect();
+        observing = /* @__PURE__ */ new WeakSet();
+        enabled = resolving = false;
+      }
+    };
+  }
+
   // src/core/policy.ts
+  function videoLengthError(min, max) {
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+      return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+    }
+    return min > max ? "Minimum video length cannot exceed the maximum." : null;
+  }
+  function formatVideoRange(spec) {
+    return spec.minMinutes ? `${spec.minMinutes}\u2013${spec.maxMinutes}m` : `\u2264 ${spec.maxMinutes}m`;
+  }
   function computeRemainingMs(state, nowMs) {
     if (!state.spec || state.spec.mode === "maxLength") {
       return null;
@@ -93,7 +563,8 @@
       }
       return snapshot.policy.unknownDuration === "hide" ? failAction : "allow";
     }
-    if (candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
+    const minimum = snapshot.spec?.mode === "maxLength" ? (snapshot.spec.minMinutes ?? 0) * 60 : 0;
+    if (candidate.durationSeconds < minimum || candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
       return failAction;
     }
     return "allow";
@@ -277,69 +748,6 @@
     };
   }
 
-  // src/core/duration.ts
-  function parseDurationText(raw) {
-    if (!raw) return null;
-    const cleaned = raw.trim();
-    if (!cleaned) return null;
-    const colonMatch = cleaned.match(/\b(\d{1,2}:)?(\d{1,2}):(\d{2})\b/);
-    if (colonMatch) {
-      const parts = colonMatch[0].split(":").map((p) => Number.parseInt(p, 10));
-      if (parts.some((n) => Number.isNaN(n))) return null;
-      if (parts.length === 2) {
-        return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
-      }
-      if (parts.length === 3) {
-        return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
-      }
-    }
-    const hoursMatch = cleaned.match(/(\d+)\s+hours?\b(?!\s+ago\b)/i);
-    const minsMatch = cleaned.match(/(\d+)\s+minutes?\b(?!\s+ago\b)/i);
-    const secsMatch = cleaned.match(/(\d+)\s+seconds?\b(?!\s+ago\b)/i);
-    if (hoursMatch || minsMatch || secsMatch) {
-      const h = hoursMatch ? Number.parseInt(hoursMatch[1] ?? "0", 10) : 0;
-      const m = minsMatch ? Number.parseInt(minsMatch[1] ?? "0", 10) : 0;
-      const s = secsMatch ? Number.parseInt(secsMatch[1] ?? "0", 10) : 0;
-      return h * 3600 + m * 60 + s;
-    }
-    return null;
-  }
-  function formatDurationBadge(totalSeconds) {
-    const safe = Math.max(0, Math.round(totalSeconds));
-    const hours = Math.floor(safe / 3600);
-    const minutes = Math.floor(safe % 3600 / 60);
-    const seconds = safe % 60;
-    const pad = (n) => String(n).padStart(2, "0");
-    if (hours > 0) {
-      return `${hours}:${pad(minutes)}:${pad(seconds)}`;
-    }
-    return `${minutes}:${pad(seconds)}`;
-  }
-  function formatApproxRemaining(remainingMs) {
-    const totalSec = Math.max(0, Math.ceil(remainingMs / 1e3));
-    if (totalSec === 0) return "0s";
-    if (totalSec < 60) return `${totalSec}s`;
-    const totalMin = totalSec / 60;
-    if (totalMin < 59.5) {
-      return `${Math.max(1, Math.round(totalMin))}m`;
-    }
-    const halfHours = Math.round(totalSec / 3600 * 2) / 2;
-    const formatted = Number.isInteger(halfHours) ? String(halfHours) : halfHours.toFixed(1);
-    return `${formatted}hr`;
-  }
-  function extractShortIdFromHref(href) {
-    const match = href.match(/\/shorts\/([a-zA-Z0-9_-]{6,})/);
-    return match?.[1] ?? null;
-  }
-  function getDefaultEndTime(nowMs = Date.now()) {
-    const d = new Date(nowMs);
-    const totalMinutes = d.getHours() * 60 + d.getMinutes();
-    const nextQuarter = (Math.floor(totalMinutes / 15) + 1) * 15 % (24 * 60);
-    const hh = String(Math.floor(nextQuarter / 60)).padStart(2, "0");
-    const mm = String(nextQuarter % 60).padStart(2, "0");
-    return `${hh}:${mm}`;
-  }
-
   // src/core/types.ts
   var DEFAULT_POLICY = {
     shortsMode: "escalatingNudge",
@@ -370,10 +778,6 @@
     },
     policy: { ...DEFAULT_POLICY }
   };
-
-  // src/shared/webext.ts
-  var rawApi = globalThis.browser ?? globalThis.chrome;
-  var webext = rawApi;
 
   // src/shared/clock.ts
   function formatMs(ms) {
@@ -549,6 +953,9 @@
           <span>Max video length (min)</span>
           <input id="yt-tt-max-mins" type="number" min="1" max="240" value="15" class="yt-tt-input" />
         </label>
+        <label class="yt-tt-field-row"><span>Min video length (min)</span>
+          <input id="yt-tt-min-mins" type="number" min="0" max="240" value="0" class="yt-tt-input" aria-label="Minimum video length in minutes, zero disables the minimum" />
+        </label>
       </div>
 
       <button id="yt-tt-start" aria-describedby="yt-tt-start-message" type="button" class="yt-tt-pill-btn yt-tt-pill-primary yt-tt-full">Start session</button>
@@ -577,7 +984,7 @@
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Videos over limit</span>
+        <span>Videos outside limits</span>
         <select id="yt-tt-exceed-action" class="yt-tt-select">
           <option value="hide">Hide</option>
           <option value="dim">Dim</option>
@@ -593,7 +1000,7 @@
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Show duration on Shorts</span>
+        <span>Show duration on Shorts (also without a timer)</span>
         <span class="yt-tt-switch">
           <input id="yt-tt-show-durations" type="checkbox" checked />
           <span class="yt-tt-switch-track"><span class="yt-tt-switch-knob"></span></span>
@@ -614,6 +1021,7 @@
       <span aria-hidden="true"></span>
     </button>
   `;
+    mountPreferencesControls(pop, "yt-tt");
     renderScheduleStrip = bindScheduleStrip(pop.querySelector("#yt-tt-schedule-strip"));
     const scheduleButton = pop.querySelector("#yt-tt-schedule-open");
     scheduleButton.querySelector("span").style.maskImage = `url("${webext.runtime.getURL("assets/material/chevron_right.svg")}")`;
@@ -677,14 +1085,22 @@
     pop.querySelector("#yt-tt-start")?.addEventListener("click", async () => {
       const countdownVal = Number(countdownInput?.value || 25);
       const untilVal = pop.querySelector("#yt-tt-until-time")?.value || getDefaultEndTime();
-      const maxVal = Number(pop.querySelector("#yt-tt-max-mins")?.value || 15);
+      const maxVal = Number(pop.querySelector("#yt-tt-max-mins")?.value);
+      const minVal = Number(pop.querySelector("#yt-tt-min-mins")?.value);
       let spec;
       if (selectedMode === "countdown") {
         spec = { mode: "countdown", durationMinutes: Math.max(1, countdownVal) };
       } else if (selectedMode === "until") {
         spec = { mode: "until", endTime: untilVal };
       } else {
-        spec = { mode: "maxLength", maxMinutes: Math.max(1, maxVal) };
+        const error = videoLengthError(minVal, maxVal);
+        if (error) {
+          const message = pop.querySelector("#yt-tt-start-message");
+          message.textContent = error;
+          message.hidden = false;
+          return;
+        }
+        spec = { mode: "maxLength", maxMinutes: maxVal, minMinutes: minVal };
       }
       const status = pop.querySelector("#yt-tt-start-message");
       status.hidden = true;
@@ -860,7 +1276,7 @@
         pill.className = status === "paused" ? "yt-tt-status yt-tt-status-paused" : "yt-tt-status yt-tt-status-active";
         activeBanner.classList.remove("yt-tt-hidden");
         if (state.spec?.mode === "maxLength") {
-          remainingEl.textContent = `\u2264 ${state.spec.maxMinutes}m`;
+          remainingEl.textContent = formatVideoRange(state.spec);
           extendBtn.classList.add("yt-tt-hidden");
         } else {
           remainingEl.textContent = remainingMs !== null ? formatMs(remainingMs) : "--:--";
@@ -916,21 +1332,10 @@
   }
 
   // src/content/index.ts
+  var preferences = DEFAULT_PREFERENCES;
   var STATE_KEY = "ytTimeFitSessionState";
   var AUTOPLAY_HELP_URL = "https://support.google.com/youtube/answer/6327615";
   var SWEEP_INTERVAL_MS = 4e3;
-  var VIDEO_CARD_SELECTORS = [
-    "ytd-rich-item-renderer",
-    "ytd-video-renderer",
-    "ytd-compact-video-renderer",
-    "ytd-grid-video-renderer",
-    "yt-lockup-view-model",
-    "ytm-shorts-lockup-view-model",
-    "ytm-shorts-lockup-view-model-v2",
-    "ytd-reel-item-renderer",
-    "ytm-video-with-context-renderer",
-    "ytm-compact-video-renderer"
-  ].join(", ");
   var DURATION_BADGE_SELECTORS = [
     "ytd-thumbnail-overlay-time-status-renderer #text",
     "ytd-thumbnail-overlay-time-status-renderer .badge-shape-wiz__text",
@@ -969,8 +1374,10 @@
   var lastDirectCheckedVideoId = null;
   var acceptedEarlyCutoffVideoId = null;
   var resolvedShortDurations = /* @__PURE__ */ new Map();
-  var pendingShortIds = /* @__PURE__ */ new Set();
-  var shortObserver = null;
+  var shortBadges = createShortBadges(resolvedShortDurations, async (videoId) => {
+    const response = await webext.runtime.sendMessage({ type: "FETCH_SHORT_DURATION", videoId });
+    return response?.durationSeconds ?? null;
+  }, () => scheduleDebouncedSweep());
   var mutationObserver = null;
   var sweepTimer = null;
   var exactExpiryTimer = null;
@@ -1463,7 +1870,7 @@
     removeModal();
     clearEarlyCutoffBar();
     mutationObserver?.disconnect();
-    shortObserver?.disconnect();
+    shortBadges.disconnect();
     if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
       try {
         window.history.replaceState(null, "", "/");
@@ -1684,57 +2091,6 @@
       }
     };
   }
-  function renderShortDurationBadge(card, durationSeconds) {
-    if (!persistedState.policy.showShortDurationBadges) return;
-    const thumb = card.querySelector(
-      'a[href*="/shorts/"], ytd-thumbnail, .shortsLockupViewModelHostThumbnailContainer'
-    ) ?? card;
-    let badge = thumb.querySelector(".yt-timefit-short-duration");
-    if (!badge) {
-      if (getComputedStyle(thumb).position === "static") {
-        thumb.style.position = "relative";
-      }
-      badge = document.createElement("span");
-      badge.className = "yt-timefit-short-duration";
-      thumb.appendChild(badge);
-    }
-    badge.textContent = formatDurationBadge(durationSeconds);
-  }
-  function ensureShortObserver() {
-    if (shortObserver) return shortObserver;
-    shortObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const card = entry.target;
-          const shortId = card.getAttribute("data-ytb-short-id");
-          if (!shortId) continue;
-          shortObserver?.unobserve(card);
-          if (resolvedShortDurations.has(shortId)) {
-            renderShortDurationBadge(card, resolvedShortDurations.get(shortId));
-            continue;
-          }
-          if (pendingShortIds.has(shortId)) continue;
-          pendingShortIds.add(shortId);
-          webext.runtime.sendMessage({
-            type: "FETCH_SHORT_DURATION",
-            videoId: shortId
-          }).then((res) => {
-            pendingShortIds.delete(shortId);
-            if (res && typeof res.durationSeconds === "number") {
-              resolvedShortDurations.set(shortId, res.durationSeconds);
-              renderShortDurationBadge(card, res.durationSeconds);
-              runFullSweep();
-            }
-          }).catch(() => {
-            pendingShortIds.delete(shortId);
-          });
-        }
-      },
-      { rootMargin: "200px" }
-    );
-    return shortObserver;
-  }
   function restoreAllCards() {
     const cards = document.querySelectorAll("[data-ytb-filtered]");
     for (const card of cards) {
@@ -1744,6 +2100,7 @@
     if (banner) banner.remove();
   }
   function nudgeInfiniteScrollIfSparse(visibleRegularVideos) {
+    if (preferences.focused || preferences.allowlistOnly || preferences.blocklist.length) return;
     if (isWatchPage() || isShortsPage()) return;
     if (visibleRegularVideos >= 6) {
       consecutiveScrollNudges = 0;
@@ -1926,7 +2283,9 @@
   }
   function runFullSweep() {
     scheduleBlocked = scheduleRestrictsAccess();
+    applyDisplayPreferences(preferences);
     syncHoverPreviewPolicy();
+    applyChannelPreferences(preferences);
     const snapshot = getCurrentSnapshot();
     if (expiredScreenRendered && snapshot.status !== "expired") {
       window.location.reload();
@@ -1955,9 +2314,7 @@
       clearEarlyCutoffBar();
       return;
     }
-    if (!persistedState.policy.showShortDurationBadges) {
-      document.querySelectorAll(".yt-timefit-short-duration").forEach((el) => el.remove());
-    }
+    shortBadges.scan(persistedState.policy.showShortDurationBadges, snapshot.status === "active" || snapshot.status === "paused");
     const hideEndscreen = snapshot.status === "active" && snapshot.remainingMs !== null && snapshot.remainingMs > 0 && snapshot.remainingMs <= 3e4;
     if (hideEndscreen) {
       document.documentElement.setAttribute("data-ytb-hide-endscreen", "true");
@@ -1977,28 +2334,15 @@
     } else {
       clearEarlyCutoffBar();
     }
-    const cards = document.querySelectorAll(VIDEO_CARD_SELECTORS);
-    const observer = ensureShortObserver();
+    const cards = videoCards();
     let visibleSidebarCount = 0;
     let visibleRegularCount = 0;
     for (const card of cards) {
-      if (card.parentElement?.closest(VIDEO_CARD_SELECTORS)) {
-        continue;
-      }
-      const { candidate, shortId } = extractCandidateFromCard(card);
-      if (shortId) {
-        card.setAttribute("data-ytb-short-id", shortId);
-        const cached = resolvedShortDurations.get(shortId);
-        if (cached !== void 0) {
-          renderShortDurationBadge(card, cached);
-        } else {
-          observer.observe(card);
-        }
-      }
+      const { candidate } = extractCandidateFromCard(card);
       const verdict = evaluateVideoCandidate(candidate, snapshot);
       if (verdict === "allow") {
         card.removeAttribute("data-ytb-filtered");
-        if (candidate.kind === "video") {
+        if (candidate.kind === "video" && !card.hasAttribute("data-timetube-channel-hidden")) {
           visibleRegularCount += 1;
         }
         if (card.closest("#related, #secondary")) {
@@ -2012,7 +2356,7 @@
     nudgeInfiniteScrollIfSparse(visibleRegularCount);
   }
   function syncHoverPreviewPolicy() {
-    const enabled = persistedState.policy.disableHoverPreviews;
+    const enabled = persistedState.policy.disableHoverPreviews || preferences.thumbnailMode !== "normal";
     if (enabled) {
       document.documentElement.setAttribute("data-timetube-disable-hover-previews", "true");
       document.querySelectorAll(
@@ -2028,7 +2372,7 @@
     document.addEventListener(
       "play",
       (event) => {
-        if (!persistedState.policy.disableHoverPreviews) {
+        if (!persistedState.policy.disableHoverPreviews && preferences.thumbnailMode === "normal") {
           return;
         }
         const target = event.target;
@@ -2090,9 +2434,18 @@
     });
     const storedSchedule = await webext.storage.local.get(SCHEDULE_KEY).catch(() => ({}));
     if (!scheduleChanged) schedule = storedSchedule[SCHEDULE_KEY] ?? EMPTY_SCHEDULE;
+    const stopPreferences = watchPreferences((value) => {
+      preferences = value;
+      applyDisplayPreferences(value);
+      runFullSweep();
+    });
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) stopPreferences();
+    });
     attachModalInputBlocker();
     attachShortClickInterceptor();
     attachDocumentMediaListeners();
+    startActivityTracker(getActivePlayerVideo);
     attachHoverPreviewPlaybackGuard();
     runFullSweep();
     const maybeRedirectShortImmediately = () => {
@@ -2200,7 +2553,7 @@
       if (seekOverrunTimer !== null) window.clearTimeout(seekOverrunTimer);
       if (modalTimerInterval !== null) window.clearInterval(modalTimerInterval);
       mutationObserver?.disconnect();
-      shortObserver?.disconnect();
+      shortBadges.disconnect();
     });
   }
   mountYouTubeFilterHost();

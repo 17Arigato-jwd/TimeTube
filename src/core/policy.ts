@@ -9,11 +9,24 @@ import {
   VideoCandidate,
 } from './types';
 
+export function videoLengthError(min: number, max: number): string | null {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return 'Use whole minutes: minimum 0 or more, maximum 1–240.';
+  }
+  return min > max ? 'Minimum video length cannot exceed the maximum.' : null;
+}
+
+export function formatVideoRange(spec: Extract<BudgetSpec, { mode: 'maxLength' }>): string {
+  return spec.minMinutes ? `${spec.minMinutes}–${spec.maxMinutes}m` : `≤ ${spec.maxMinutes}m`;
+}
+
 export function resolveBudgetBounds(
   spec: BudgetSpec,
   nowMs: number,
 ): { startedAtMs: number | null; endsAtMs: number | null } {
   if (spec.mode === 'maxLength') {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
 
@@ -191,7 +204,8 @@ export function evaluateVideoCandidate(
     return snapshot.policy.unknownDuration === 'hide' ? failAction : 'allow';
   }
 
-  if (candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
+  const minimum = snapshot.spec?.mode === 'maxLength' ? (snapshot.spec.minMinutes ?? 0) * 60 : 0;
+  if (candidate.durationSeconds < minimum || candidate.durationSeconds > snapshot.maxAllowedVideoSeconds) {
     return failAction;
   }
 

@@ -1,3 +1,5 @@
+import { runTrackerMessage, type TrackerMessage } from './tracker';
+import { runPreferencesMessage } from './preferences';
 import { runScheduleMessage, type ScheduleMessage } from './schedule';
 import { SCHEDULE_KEY, type ScheduleState } from '../core/schedule';
 import { extractLengthSecondsFromHtml, formatApproxRemaining } from '../core/duration';
@@ -502,6 +504,14 @@ export function bootBackgroundSessionRuntime(): void {
     if (!message || typeof message !== 'object' || !('type' in message)) {
       return false;
     }
+    if (['TRACK_ACTIVITY', 'GET_STATISTICS', 'CLEAR_STATISTICS', 'SET_TRACKING', 'OPEN_STATISTICS'].includes(String(message.type))) {
+      void runTrackerMessage(message as TrackerMessage, _sender).then(sendResponse).catch(() => sendResponse({ error: 'History storage is unavailable. Please retry.' }));
+      return true;
+    }
+    if (message.type === 'GET_PREFERENCES' || message.type === 'UPDATE_PREFERENCES' || message.type === 'ADD_CHANNEL' || message.type === 'REMOVE_CHANNEL' || message.type === 'OPEN_PREFERENCES') {
+      void runPreferencesMessage(message as Parameters<typeof runPreferencesMessage>[0]).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+      return true;
+    }
     const request = message as RuntimeMessage;
     const response =
       request.type === 'SAVE_SCHEDULE' || request.type === 'SCHEDULE_SAMPLE' || request.type === 'START_SCHEDULED_SESSION'
@@ -524,7 +534,8 @@ export function bootBackgroundSessionRuntime(): void {
     }
   });
 
-  webext.tabs.onRemoved?.addListener(() => {
+  webext.tabs.onRemoved?.addListener((tabId) => {
+    void runTrackerMessage({ type: 'TRACKER_TAB_CLOSED' }, { tab: { id: tabId } }).catch(() => undefined);
     checkYouTubeTabsForExpiredReset().catch(() => undefined);
   });
 
