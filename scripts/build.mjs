@@ -21,7 +21,7 @@ await Promise.all([
   }),
   build({
     ...common,
-    entryPoints: { popup: 'src/popup/index.ts', schedule: 'src/options/index.ts', preferences: 'src/options/preferences.ts' },
+    entryPoints: { popup: 'src/popup/index.ts', schedule: 'src/options/index.ts', preferences: 'src/options/preferences.ts', statistics: 'src/options/statistics.ts' },
     outdir: 'dist',
     format: 'esm',
   }),

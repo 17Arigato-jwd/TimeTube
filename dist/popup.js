@@ -75,10 +75,20 @@ function mountPreferencesControls(root, prefix = "tt") {
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
     <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
     <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
+    <button type="button" data-open-statistics class="${prefix}-pill-btn">Viewing statistics</button>
     <p data-preference-error role="alert" hidden></p>`;
   root.append(section);
   const select = section.querySelector("[data-thumbnails]");
   const error = section.querySelector("[data-preference-error]");
+  section.querySelector("[data-open-statistics]").addEventListener("click", async () => {
+    try {
+      const result = await webext.runtime.sendMessage({ type: "OPEN_STATISTICS" });
+      if (result?.error) throw new Error(result.error);
+    } catch {
+      error.textContent = "Could not open statistics. Try again.";
+      error.hidden = false;
+    }
+  });
   section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
     try {
       const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });

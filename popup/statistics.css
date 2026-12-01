@@ -1,0 +1,10 @@
+.statistics-toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+#total { font-size: 2.25rem; }
+#categories { display: grid; gap: 12px; margin-top: 24px; }
+.category { display: grid; gap: 6px; width: 100%; text-align: start; }
+.category progress { width: 100%; accent-color: #2563eb; }
+#items li { padding: 12px 0; border-bottom: 1px solid #64748b; }
+#items a { color: light-dark(#1749a3, #93c5fd); }
+#items span { display: block; }
+dialog { max-width: 460px; border: 1px solid #64748b; border-radius: 12px; padding: 24px; }
+dialog::backdrop { background: #0008; }

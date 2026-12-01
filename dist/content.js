@@ -1,5 +1,86 @@
 "use strict";
 (() => {
+  // src/core/tracker.ts
+  var CONTENT_KINDS = ["video", "short", "livestream", "post", "game"];
+  function normalizeTrackedItem(value) {
+    if (!value || typeof value !== "object") return null;
+    const raw = value;
+    if (!CONTENT_KINDS.includes(raw.kind) || typeof raw.id !== "string" || !/^[a-zA-Z0-9_-]{1,150}$/.test(raw.id)) return null;
+    return { id: raw.id, kind: raw.kind, title: typeof raw.title === "string" ? raw.title.replace(/[\u0000-\u001f]/g, "").slice(0, 200) : raw.id };
+  }
+
+  // src/shared/webext.ts
+  var rawApi = globalThis.browser ?? globalThis.chrome;
+  var webext = rawApi;
+
+  // src/content/tracker.ts
+  function identifyTrackedItem(path, search, title, live) {
+    if (path === "/watch") return normalizeTrackedItem({ id: new URLSearchParams(search).get("v"), kind: live ? "livestream" : "video", title });
+    for (const [pattern, kind] of [[/^\/shorts\/([^/]+)/, "short"], [/^\/post\/([^/]+)/, "post"], [/^\/playables?\/([^/]+)/, "game"]]) {
+      const match = path.match(pattern);
+      if (match) return normalizeTrackedItem({ id: match[1], kind, title });
+    }
+    return null;
+  }
+  function startActivityTracker(getVideo) {
+    const documentId = crypto.randomUUID();
+    let lastInput = Date.now();
+    let lastSent = 0;
+    let departed = false;
+    let navigating = false;
+    const sample = (leaving = false) => {
+      lastSent = Date.now();
+      const candidate = getVideo();
+      const video = candidate?.closest("#movie_player, #shorts-player, ytd-reel-video-renderer[is-active]") ? candidate : null;
+      const live = video?.duration === Infinity || Boolean(document.querySelector('.ytp-live-badge[disabled], .ytp-live-badge[aria-disabled="true"]'));
+      const title = document.querySelector("ytd-watch-metadata h1, h1.title, ytd-reel-video-renderer[is-active] h2")?.textContent?.trim() || document.title.replace(/\s*-\s*YouTube$/, "");
+      const item = identifyTrackedItem(location.pathname, location.search, title, live);
+      const media = item && ["video", "short", "livestream"].includes(item.kind);
+      const ad = Boolean(video?.closest(".ad-showing"));
+      const active = !leaving && !departed && !navigating && !!item && (media ? Boolean(video && !video.paused && !video.ended && !video.seeking && video.readyState >= 3 && !ad) : !document.hidden && document.hasFocus() && Date.now() - lastInput < 6e4);
+      void webext.runtime.sendMessage({ type: "TRACK_ACTIVITY", documentId, item, active, visible: !document.hidden && !leaving }).catch(() => void 0);
+    };
+    const heartbeat = window.setInterval(() => {
+      if (!departed) sample();
+    }, 2e3);
+    for (const name of ["pointerdown", "keydown", "wheel", "touchstart"]) document.addEventListener(name, () => {
+      lastInput = Date.now();
+    }, { passive: true });
+    for (const name of ["playing", "pause", "waiting", "seeking", "seeked", "ended"]) {
+      document.addEventListener(name, (event) => {
+        if (event.target === getVideo()) sample();
+      }, true);
+    }
+    document.addEventListener("timeupdate", (event) => {
+      if (event.target === getVideo() && Date.now() - lastSent >= 2e3) sample();
+    }, true);
+    document.addEventListener("visibilitychange", () => sample());
+    window.addEventListener("focus", () => sample());
+    window.addEventListener("blur", () => sample());
+    window.addEventListener("yt-navigate-start", () => {
+      navigating = true;
+      sample(true);
+    });
+    window.addEventListener("yt-navigate-finish", () => {
+      navigating = false;
+      sample();
+    });
+    window.addEventListener("popstate", () => {
+      navigating = false;
+      sample();
+    });
+    window.addEventListener("pagehide", (event) => {
+      sample(true);
+      departed = true;
+      if (!event.persisted) clearInterval(heartbeat);
+    });
+    window.addEventListener("pageshow", () => {
+      departed = false;
+      sample();
+    });
+    sample();
+  }
+
   // src/content/cards.ts
   var VIDEO_CARD_SELECTORS = [
     "ytd-rich-item-renderer",
@@ -54,10 +135,6 @@
     if (blocklist.some(matches)) return false;
     return !onlyAllowed || allowlist.some(matches);
   }
-
-  // src/shared/webext.ts
-  var rawApi = globalThis.browser ?? globalThis.chrome;
-  var webext = rawApi;
 
   // src/content/channels.ts
   function channelFromCard(card) {
@@ -155,10 +232,20 @@
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
     <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
     <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
+    <button type="button" data-open-statistics class="${prefix}-pill-btn">Viewing statistics</button>
     <p data-preference-error role="alert" hidden></p>`;
     root.append(section);
     const select = section.querySelector("[data-thumbnails]");
     const error = section.querySelector("[data-preference-error]");
+    section.querySelector("[data-open-statistics]").addEventListener("click", async () => {
+      try {
+        const result = await webext.runtime.sendMessage({ type: "OPEN_STATISTICS" });
+        if (result?.error) throw new Error(result.error);
+      } catch {
+        error.textContent = "Could not open statistics. Try again.";
+        error.hidden = false;
+      }
+    });
     section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
       try {
         const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });
@@ -2358,6 +2445,7 @@
     attachModalInputBlocker();
     attachShortClickInterceptor();
     attachDocumentMediaListeners();
+    startActivityTracker(getActivePlayerVideo);
     attachHoverPreviewPlaybackGuard();
     runFullSweep();
     const maybeRedirectShortImmediately = () => {

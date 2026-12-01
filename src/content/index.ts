@@ -1,3 +1,4 @@
+import { startActivityTracker } from './tracker';
 import { videoCards } from './cards';
 import { applyChannelPreferences } from './channels';
 import { DEFAULT_PREFERENCES } from '../core/preferences';
@@ -1401,6 +1402,7 @@ async function mountYouTubeFilterHost(): Promise<void> {
   attachModalInputBlocker();
   attachShortClickInterceptor();
   attachDocumentMediaListeners();
+  startActivityTracker(getActivePlayerVideo);
   attachHoverPreviewPlaybackGuard();
   runFullSweep();
 

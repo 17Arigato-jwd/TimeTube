@@ -8,7 +8,7 @@
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Cross-Browser](https://img.shields.io/badge/Browser-Chrome%20%7C%20Firefox%20%7C%20Edge%20%7C%20Brave-orange.svg)]()
 [![TypeScript](https://img.shields.io/badge/Language-TypeScript-3178C6.svg)](https://www.typescriptlang.org/)
-[![Version](https://img.shields.io/badge/Version-v1.3.6-purple.svg)]()
+[![Version](https://img.shields.io/badge/Version-v1.3.7-purple.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > **Never lose track of time on YouTube again.**
@@ -472,7 +472,7 @@ Before filing a bug report:
 
 When completing the [Bug Report form](https://github.com/17Arigato-jwd/TimeTube/issues/new?template=bug_report.yml), provide:
 - **Installation Source**: Firefox Add-ons (AMO), Chrome Web Store, Edge Add-ons, Opera Addons, unpacked source, or downloaded release ZIP.
-- **TimeTube & Browser Versions**: Extension version (`v1.3.6` or commit) and browser exact version (e.g., Chrome 131.0, Firefox 133.0).
+- **TimeTube & Browser Versions**: Extension version (`v1.3.7` or commit) and browser exact version (e.g., Chrome 131.0, Firefox 133.0).
 - **Operating System**: OS name and version (Windows 11, macOS Sequoia, Ubuntu 24.04, Android 15).
 - **Affected Feature & YouTube Page**: Select the functional component (Topbar Menu, Recommendation Pruning, Budget Modes, Overrun Guard, Shorts Guardrails, Silent Autoplay, Clean Takeover, Popup) and page location (Watch, Home, Search, Shorts, Mobile, or Global).
 - **Active Timer State**: Countdown, Clock End Time ("Until HH:MM"), Max Duration Cap, Paused, or Clean Takeover.
@@ -521,3 +521,11 @@ Open Channel filters from either TimeTube menu. Add a YouTube channel URL, chann
 ### Focused layout
 
 Select Regular or Focused in either TimeTube menu. Customize layout & channels opens the section controls: home recommendations, Shorts shelves, Watch related videos, and end-screen suggestions. Focused starts with Shorts, related videos, and end-screen suggestions hidden; the home feed is optional. Regular restores only these layout choices, preserving independently selected thumbnail and channel filters. Section order is unchanged. The extension does not automatically scroll to refill intentionally filtered feeds.
+
+### Viewing statistics
+
+Viewing statistics opens from either TimeTube menu. Tracking is enabled by default and can be paused in the dashboard. It runs independently of timers and schedules. Today and Week use local calendar boundaries (Monday starts the week); All Time covers recorded history since installation or the last clear. Select a used content category to see each item's title, elapsed time, and share. More than 100 items can be expanded with Show more. Refresh retrieves current totals.
+
+Videos, Shorts, and livestreams count active playback, including background playback. Paused, buffering, seeking, ads, and thumbnail previews do not count. Posts and Playables count only on identifiable item pages while focused and within 60 seconds of interaction. Unidentifiable content is not assigned to a guessed category. Multiple active tabs count once, preferring visible activity. A missing heartbeat expires after five seconds; an interrupted browser can therefore leave up to five seconds of uncertainty. Playback speed does not multiply elapsed time.
+
+Daily item aggregates and playback checkpoints live in the extension's local IndexedDB; no viewing history is transmitted. There is no account sync or external analytics. History is retained until cleared or extension data is removed, subject to browser storage availability. Storage errors are reported in the dashboard. Clear history asks for confirmation, atomically removes statistics and activity checkpoints, and preserves timers, schedules, and preferences. Enabled tracking resumes from new activity after clearing.
