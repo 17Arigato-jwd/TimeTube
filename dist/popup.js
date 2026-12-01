@@ -1,3 +1,125 @@
+// src/core/channels.ts
+function channelKey(value) {
+  let text = value.trim();
+  try {
+    if (/^https?:/i.test(text)) {
+      const url = new URL(text);
+      if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+      text = url.pathname;
+    }
+    text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+  } catch {
+    return null;
+  }
+  if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+  else if (text.startsWith("@")) text = text.split("/")[0];
+  if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+  if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+  return null;
+}
+function normalizeChannels(value) {
+  if (!Array.isArray(value)) return [];
+  const entries = /* @__PURE__ */ new Map();
+  for (const item of value.slice(0, 200)) {
+    if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+    const key = channelKey(item.key);
+    if (!key) continue;
+    const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+    entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+  }
+  return [...entries.values()];
+}
+
+// src/core/preferences.ts
+var PREFERENCES_KEY = "timeTubePreferences";
+function normalizePreferences(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+}
+
+// src/shared/webext.ts
+var rawApi = globalThis.browser ?? globalThis.chrome;
+var webext = rawApi;
+
+// src/shared/preferences.ts
+async function updatePreferences(patch) {
+  const result = await webext.runtime.sendMessage({ type: "UPDATE_PREFERENCES", patch });
+  if ("error" in result) throw new Error(result.error);
+  return normalizePreferences(result);
+}
+function watchPreferences(render) {
+  let changed = false;
+  let alive = true;
+  const listener = (changes, area) => {
+    if (area === "local" && changes[PREFERENCES_KEY]) {
+      changed = true;
+      render(normalizePreferences(changes[PREFERENCES_KEY].newValue));
+    }
+  };
+  webext.storage.onChanged.addListener(listener);
+  void webext.storage.local.get(PREFERENCES_KEY).then((stored) => {
+    if (!changed && alive) render(normalizePreferences(stored[PREFERENCES_KEY]));
+  }).catch(() => {
+    if (!changed && alive) render(normalizePreferences(null));
+  });
+  return () => {
+    alive = false;
+    webext.storage.onChanged.removeListener(listener);
+  };
+}
+function mountPreferencesControls(root, prefix = "tt") {
+  const section = document.createElement("section");
+  section.className = `${prefix}-section`;
+  section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
+    <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
+    <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
+    <p data-preference-error role="alert" hidden></p>`;
+  root.append(section);
+  const select = section.querySelector("[data-thumbnails]");
+  const error = section.querySelector("[data-preference-error]");
+  section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
+    try {
+      const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });
+      if (result?.error) throw new Error(result.error);
+    } catch {
+      error.textContent = "Could not open settings. Try again.";
+      error.hidden = false;
+    }
+  });
+  const layout = section.querySelector("[data-layout]");
+  const stop = watchPreferences((prefs) => {
+    select.value = prefs.thumbnailMode;
+    layout.value = prefs.focused ? "focused" : "regular";
+  });
+  layout.addEventListener("change", async () => {
+    layout.disabled = true;
+    try {
+      await updatePreferences({ focused: layout.value === "focused" });
+      error.hidden = true;
+    } catch {
+      error.textContent = "Could not save layout. Try again.";
+      error.hidden = false;
+    } finally {
+      layout.disabled = false;
+    }
+  });
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      await updatePreferences({ thumbnailMode: select.value });
+      error.hidden = true;
+    } catch {
+      error.textContent = "Could not save display preferences. Try again.";
+      error.hidden = false;
+    } finally {
+      select.disabled = false;
+    }
+  });
+  window.addEventListener("pagehide", stop, { once: true });
+}
+
 // src/shared/clock.ts
 function formatMs(ms) {
   const totalSec = Math.max(0, Math.ceil(ms / 1e3));
@@ -7,8 +129,19 @@ function formatMs(ms) {
 }
 
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
+function formatVideoRange(spec) {
+  return spec.minMinutes ? `${spec.minMinutes}\u2013${spec.maxMinutes}m` : `\u2264 ${spec.maxMinutes}m`;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {
@@ -341,10 +474,6 @@ function bindScheduleStrip(strip) {
   };
 }
 
-// src/shared/webext.ts
-var rawApi = globalThis.browser ?? globalThis.chrome;
-var webext = rawApi;
-
 // src/popup/schedule.ts
 var schedule = EMPTY_SCHEDULE;
 var pendingSpec = null;
@@ -526,7 +655,7 @@ function renderState(state) {
     statusPill.className = status === "paused" ? "tt-status tt-status-paused" : "tt-status tt-status-active";
     activeBanner.classList.remove("hidden");
     if (state.spec?.mode === "maxLength") {
-      remainingDisplay.textContent = `\u2264 ${state.spec.maxMinutes}m`;
+      remainingDisplay.textContent = formatVideoRange(state.spec);
       extendBtn.classList.add("hidden");
     } else {
       remainingDisplay.textContent = remainingMs !== null ? formatMs(remainingMs) : "--:--";
@@ -565,6 +694,7 @@ async function syncPolicy() {
   });
 }
 async function initPopup() {
+  mountPreferencesControls(document.querySelector(".tt-menu"));
   webext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes[STATE_KEY]?.newValue) return;
     renderState(changes[STATE_KEY].newValue);
@@ -598,7 +728,14 @@ async function initPopup() {
     } else if (selectedMode === "until") {
       spec = { mode: "until", endTime: untilInput.value || getDefaultEndTime() };
     } else {
-      spec = { mode: "maxLength", maxMinutes: Math.max(1, Number(maxLengthInput.value) || 15) };
+      const minMinutes = Number(document.getElementById("min-length-mins").value);
+      const maxMinutes = Number(maxLengthInput.value);
+      const error = videoLengthError(minMinutes, maxMinutes);
+      const message = document.getElementById("session-start-error");
+      message.textContent = error ?? "";
+      message.classList.toggle("hidden", !error);
+      if (error) return;
+      spec = { mode: "maxLength", maxMinutes, minMinutes };
     }
     await startScheduledSession(spec);
   });

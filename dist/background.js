@@ -1,6 +1,100 @@
+// src/core/channels.ts
+function channelKey(value) {
+  let text = value.trim();
+  try {
+    if (/^https?:/i.test(text)) {
+      const url = new URL(text);
+      if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+      text = url.pathname;
+    }
+    text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+  } catch {
+    return null;
+  }
+  if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+  else if (text.startsWith("@")) text = text.split("/")[0];
+  if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+  if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+  return null;
+}
+function normalizeChannels(value) {
+  if (!Array.isArray(value)) return [];
+  const entries = /* @__PURE__ */ new Map();
+  for (const item of value.slice(0, 200)) {
+    if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+    const key = channelKey(item.key);
+    if (!key) continue;
+    const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+    entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+  }
+  return [...entries.values()];
+}
+
+// src/core/preferences.ts
+var PREFERENCES_KEY = "timeTubePreferences";
+function normalizePreferences(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+}
+function patchPreferences(current, patch) {
+  if (!patch || typeof patch !== "object") throw new Error("Invalid preferences");
+  const raw = patch;
+  if (raw.thumbnailMode !== void 0 && !["normal", "hide", "generic"].includes(raw.thumbnailMode)) throw new Error("Invalid thumbnail mode");
+  for (const key of ["focused", "hideHome", "hideShorts", "hideRelated", "hideEndscreen"]) {
+    if (raw[key] !== void 0 && typeof raw[key] !== "boolean") throw new Error("Invalid layout setting");
+  }
+  if (raw.allowlistOnly !== void 0 && typeof raw.allowlistOnly !== "boolean") throw new Error("Invalid allowlist setting");
+  for (const key of ["allowlist", "blocklist"]) {
+    if (raw[key] !== void 0 && (!Array.isArray(raw[key]) || raw[key].length > 200 || normalizeChannels(raw[key]).length !== raw[key].length)) throw new Error("Use valid, unique channels (maximum 200 per list).");
+  }
+  return normalizePreferences({ ...current, ...raw });
+}
+
+// src/shared/webext.ts
+var rawApi = globalThis.browser ?? globalThis.chrome;
+var webext = rawApi;
+
+// src/background/preferences.ts
+var queue = Promise.resolve();
+function runPreferencesMessage(message) {
+  const next = queue.then(async () => {
+    if (message.type === "OPEN_PREFERENCES") {
+      await webext.tabs.create({ url: webext.runtime.getURL("popup/preferences.html") });
+      return {};
+    }
+    const stored = await webext.storage.local.get(PREFERENCES_KEY);
+    const current = normalizePreferences(stored[PREFERENCES_KEY]);
+    if (message.type === "GET_PREFERENCES") return current;
+    let patch = message.patch;
+    if (message.type === "ADD_CHANNEL" || message.type === "REMOVE_CHANNEL") {
+      if (message.list !== "allowlist" && message.list !== "blocklist") throw new Error("Invalid channel list");
+      const list = current[message.list];
+      if (message.type === "REMOVE_CHANNEL") patch = { [message.list]: list.filter((entry) => entry.key !== message.key) };
+      else {
+        const channel = normalizeChannels([message.channel])[0];
+        if (!channel) throw new Error("Use a YouTube channel URL, channel ID, or @handle.");
+        patch = { [message.list]: [...list.filter((entry) => entry.key !== channel.key), channel] };
+      }
+    }
+    const updated = patchPreferences(current, patch);
+    await webext.storage.local.set({ [PREFERENCES_KEY]: updated });
+    return updated;
+  });
+  queue = next.catch(() => void 0);
+  return next;
+}
+
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {
@@ -289,10 +383,6 @@ function resolveScheduledStart(state, spec, now, choice) {
   }
   return { kind: "start", endsAtMs, schedule: { ...state, usage } };
 }
-
-// src/shared/webext.ts
-var rawApi = globalThis.browser ?? globalThis.chrome;
-var webext = rawApi;
 
 // src/background/schedule.ts
 var samples = /* @__PURE__ */ new Map();
@@ -846,6 +936,10 @@ function bootBackgroundSessionRuntime() {
   webext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object" || !("type" in message)) {
       return false;
+    }
+    if (message.type === "GET_PREFERENCES" || message.type === "UPDATE_PREFERENCES" || message.type === "ADD_CHANNEL" || message.type === "REMOVE_CHANNEL" || message.type === "OPEN_PREFERENCES") {
+      void runPreferencesMessage(message).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+      return true;
     }
     const request = message;
     const response = request.type === "SAVE_SCHEDULE" || request.type === "SCHEDULE_SAMPLE" || request.type === "START_SCHEDULED_SESSION" ? handleScheduleMessage(request, _sender) : handleMessage(request);
