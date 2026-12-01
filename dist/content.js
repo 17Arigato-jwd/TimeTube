@@ -1,5 +1,162 @@
 "use strict";
 (() => {
+  // src/core/duration.ts
+  function parseDurationText(raw) {
+    if (!raw) return null;
+    const cleaned = raw.trim();
+    if (!cleaned) return null;
+    const colonMatch = cleaned.match(/\b(\d{1,2}:)?(\d{1,2}):(\d{2})\b/);
+    if (colonMatch) {
+      const parts = colonMatch[0].split(":").map((p) => Number.parseInt(p, 10));
+      if (parts.some((n) => Number.isNaN(n))) return null;
+      if (parts.length === 2) {
+        return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
+      }
+      if (parts.length === 3) {
+        return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
+      }
+    }
+    const hoursMatch = cleaned.match(/(\d+)\s+hours?\b(?!\s+ago\b)/i);
+    const minsMatch = cleaned.match(/(\d+)\s+minutes?\b(?!\s+ago\b)/i);
+    const secsMatch = cleaned.match(/(\d+)\s+seconds?\b(?!\s+ago\b)/i);
+    if (hoursMatch || minsMatch || secsMatch) {
+      const h = hoursMatch ? Number.parseInt(hoursMatch[1] ?? "0", 10) : 0;
+      const m = minsMatch ? Number.parseInt(minsMatch[1] ?? "0", 10) : 0;
+      const s = secsMatch ? Number.parseInt(secsMatch[1] ?? "0", 10) : 0;
+      return h * 3600 + m * 60 + s;
+    }
+    return null;
+  }
+  function formatDurationBadge(totalSeconds) {
+    const safe = Math.max(0, Math.round(totalSeconds));
+    const hours = Math.floor(safe / 3600);
+    const minutes = Math.floor(safe % 3600 / 60);
+    const seconds = safe % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    if (hours > 0) {
+      return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+    }
+    return `${minutes}:${pad(seconds)}`;
+  }
+  function formatApproxRemaining(remainingMs) {
+    const totalSec = Math.max(0, Math.ceil(remainingMs / 1e3));
+    if (totalSec === 0) return "0s";
+    if (totalSec < 60) return `${totalSec}s`;
+    const totalMin = totalSec / 60;
+    if (totalMin < 59.5) {
+      return `${Math.max(1, Math.round(totalMin))}m`;
+    }
+    const halfHours = Math.round(totalSec / 3600 * 2) / 2;
+    const formatted = Number.isInteger(halfHours) ? String(halfHours) : halfHours.toFixed(1);
+    return `${formatted}hr`;
+  }
+  function extractShortIdFromHref(href) {
+    const match = href.match(/\/shorts\/([a-zA-Z0-9_-]{6,})/);
+    return match?.[1] ?? null;
+  }
+  function getDefaultEndTime(nowMs = Date.now()) {
+    const d = new Date(nowMs);
+    const totalMinutes = d.getHours() * 60 + d.getMinutes();
+    const nextQuarter = (Math.floor(totalMinutes / 15) + 1) * 15 % (24 * 60);
+    const hh = String(Math.floor(nextQuarter / 60)).padStart(2, "0");
+    const mm = String(nextQuarter % 60).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  // src/content/short-badges.ts
+  var SHORT_CARD = "ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer";
+  function createShortBadges(durations, resolve, changed) {
+    const pending = /* @__PURE__ */ new Set();
+    const retryAfter = /* @__PURE__ */ new Map();
+    let enabled = false;
+    let resolving = false;
+    let observing = /* @__PURE__ */ new WeakSet();
+    const idOf = (card) => extractShortIdFromHref(card.querySelector('a[href*="/shorts/"]')?.getAttribute("href") ?? "");
+    const render = (card, id, seconds) => {
+      if (!enabled || !card.isConnected || idOf(card) !== id) return;
+      const thumb = card.querySelector('.shortsLockupViewModelHostThumbnailContainer, a[href*="/shorts/"]') ?? card;
+      let badge = thumb.querySelector(".yt-timefit-short-duration");
+      if (!badge) {
+        thumb.classList.add("yt-timefit-badge-host");
+        badge = document.createElement("span");
+        badge.className = "yt-timefit-short-duration";
+        thumb.append(badge);
+      }
+      const label = formatDurationBadge(seconds);
+      if (badge.textContent !== label) badge.textContent = label;
+      badge.dataset.videoId = id;
+      badge.setAttribute("aria-label", `Short duration ${label}`);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !resolving) continue;
+        const card = entry.target;
+        observer.unobserve(card);
+        observing.delete(card);
+        const id = idOf(card);
+        if (!id) continue;
+        const cached = durations.get(id);
+        if (cached !== void 0) {
+          render(card, id, cached);
+          continue;
+        }
+        if (pending.has(id) || (retryAfter.get(id) ?? 0) > Date.now()) continue;
+        pending.add(id);
+        void resolve(id).then((seconds) => {
+          if (seconds !== null && Number.isFinite(seconds) && seconds > 0) {
+            durations.set(id, seconds);
+            if (durations.size > 500) durations.delete(durations.keys().next().value);
+            retryAfter.delete(id);
+            render(card, id, seconds);
+            changed();
+          } else retryAfter.set(id, Date.now() + 6e4);
+        }).catch(() => retryAfter.set(id, Date.now() + 6e4)).finally(() => {
+          pending.delete(id);
+          if (retryAfter.size > 500) retryAfter.delete(retryAfter.keys().next().value);
+        });
+      }
+    }, { rootMargin: "200px" });
+    return {
+      scan(show, filterActive) {
+        enabled = show;
+        resolving = show || filterActive;
+        if (!show) {
+          document.querySelectorAll(".yt-timefit-short-duration").forEach((el) => el.remove());
+          document.querySelectorAll(".yt-timefit-badge-host").forEach((el) => el.classList.remove("yt-timefit-badge-host"));
+        }
+        if (!resolving) {
+          observer.disconnect();
+          observing = /* @__PURE__ */ new WeakSet();
+          return;
+        }
+        const cards = /* @__PURE__ */ new Set();
+        for (const link of document.querySelectorAll('a[href*="/shorts/"]')) {
+          const card = link.closest(SHORT_CARD) ?? link.closest("ytd-rich-item-renderer, yt-lockup-view-model") ?? link;
+          if (card === link) continue;
+          cards.add(card);
+        }
+        for (const card of cards) {
+          const id = idOf(card);
+          if (!id) continue;
+          card.querySelectorAll(".yt-timefit-short-duration").forEach((badge) => {
+            if (badge.dataset.videoId !== id) badge.remove();
+          });
+          const cached = durations.get(id);
+          if (cached !== void 0) render(card, id, cached);
+          else if (!observing.has(card) && !pending.has(id) && (retryAfter.get(id) ?? 0) <= Date.now()) {
+            observing.add(card);
+            observer.observe(card);
+          }
+        }
+      },
+      disconnect() {
+        observer.disconnect();
+        observing = /* @__PURE__ */ new WeakSet();
+        enabled = resolving = false;
+      }
+    };
+  }
+
   // src/core/policy.ts
   function computeRemainingMs(state, nowMs) {
     if (!state.spec || state.spec.mode === "maxLength") {
@@ -277,69 +434,6 @@
     };
   }
 
-  // src/core/duration.ts
-  function parseDurationText(raw) {
-    if (!raw) return null;
-    const cleaned = raw.trim();
-    if (!cleaned) return null;
-    const colonMatch = cleaned.match(/\b(\d{1,2}:)?(\d{1,2}):(\d{2})\b/);
-    if (colonMatch) {
-      const parts = colonMatch[0].split(":").map((p) => Number.parseInt(p, 10));
-      if (parts.some((n) => Number.isNaN(n))) return null;
-      if (parts.length === 2) {
-        return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
-      }
-      if (parts.length === 3) {
-        return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
-      }
-    }
-    const hoursMatch = cleaned.match(/(\d+)\s+hours?\b(?!\s+ago\b)/i);
-    const minsMatch = cleaned.match(/(\d+)\s+minutes?\b(?!\s+ago\b)/i);
-    const secsMatch = cleaned.match(/(\d+)\s+seconds?\b(?!\s+ago\b)/i);
-    if (hoursMatch || minsMatch || secsMatch) {
-      const h = hoursMatch ? Number.parseInt(hoursMatch[1] ?? "0", 10) : 0;
-      const m = minsMatch ? Number.parseInt(minsMatch[1] ?? "0", 10) : 0;
-      const s = secsMatch ? Number.parseInt(secsMatch[1] ?? "0", 10) : 0;
-      return h * 3600 + m * 60 + s;
-    }
-    return null;
-  }
-  function formatDurationBadge(totalSeconds) {
-    const safe = Math.max(0, Math.round(totalSeconds));
-    const hours = Math.floor(safe / 3600);
-    const minutes = Math.floor(safe % 3600 / 60);
-    const seconds = safe % 60;
-    const pad = (n) => String(n).padStart(2, "0");
-    if (hours > 0) {
-      return `${hours}:${pad(minutes)}:${pad(seconds)}`;
-    }
-    return `${minutes}:${pad(seconds)}`;
-  }
-  function formatApproxRemaining(remainingMs) {
-    const totalSec = Math.max(0, Math.ceil(remainingMs / 1e3));
-    if (totalSec === 0) return "0s";
-    if (totalSec < 60) return `${totalSec}s`;
-    const totalMin = totalSec / 60;
-    if (totalMin < 59.5) {
-      return `${Math.max(1, Math.round(totalMin))}m`;
-    }
-    const halfHours = Math.round(totalSec / 3600 * 2) / 2;
-    const formatted = Number.isInteger(halfHours) ? String(halfHours) : halfHours.toFixed(1);
-    return `${formatted}hr`;
-  }
-  function extractShortIdFromHref(href) {
-    const match = href.match(/\/shorts\/([a-zA-Z0-9_-]{6,})/);
-    return match?.[1] ?? null;
-  }
-  function getDefaultEndTime(nowMs = Date.now()) {
-    const d = new Date(nowMs);
-    const totalMinutes = d.getHours() * 60 + d.getMinutes();
-    const nextQuarter = (Math.floor(totalMinutes / 15) + 1) * 15 % (24 * 60);
-    const hh = String(Math.floor(nextQuarter / 60)).padStart(2, "0");
-    const mm = String(nextQuarter % 60).padStart(2, "0");
-    return `${hh}:${mm}`;
-  }
-
   // src/core/types.ts
   var DEFAULT_POLICY = {
     shortsMode: "escalatingNudge",
@@ -593,7 +687,7 @@
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Show duration on Shorts</span>
+        <span>Show duration on Shorts (also without a timer)</span>
         <span class="yt-tt-switch">
           <input id="yt-tt-show-durations" type="checkbox" checked />
           <span class="yt-tt-switch-track"><span class="yt-tt-switch-knob"></span></span>
@@ -969,8 +1063,10 @@
   var lastDirectCheckedVideoId = null;
   var acceptedEarlyCutoffVideoId = null;
   var resolvedShortDurations = /* @__PURE__ */ new Map();
-  var pendingShortIds = /* @__PURE__ */ new Set();
-  var shortObserver = null;
+  var shortBadges = createShortBadges(resolvedShortDurations, async (videoId) => {
+    const response = await webext.runtime.sendMessage({ type: "FETCH_SHORT_DURATION", videoId });
+    return response?.durationSeconds ?? null;
+  }, () => scheduleDebouncedSweep());
   var mutationObserver = null;
   var sweepTimer = null;
   var exactExpiryTimer = null;
@@ -1463,7 +1559,7 @@
     removeModal();
     clearEarlyCutoffBar();
     mutationObserver?.disconnect();
-    shortObserver?.disconnect();
+    shortBadges.disconnect();
     if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
       try {
         window.history.replaceState(null, "", "/");
@@ -1683,57 +1779,6 @@
         durationSeconds: seconds
       }
     };
-  }
-  function renderShortDurationBadge(card, durationSeconds) {
-    if (!persistedState.policy.showShortDurationBadges) return;
-    const thumb = card.querySelector(
-      'a[href*="/shorts/"], ytd-thumbnail, .shortsLockupViewModelHostThumbnailContainer'
-    ) ?? card;
-    let badge = thumb.querySelector(".yt-timefit-short-duration");
-    if (!badge) {
-      if (getComputedStyle(thumb).position === "static") {
-        thumb.style.position = "relative";
-      }
-      badge = document.createElement("span");
-      badge.className = "yt-timefit-short-duration";
-      thumb.appendChild(badge);
-    }
-    badge.textContent = formatDurationBadge(durationSeconds);
-  }
-  function ensureShortObserver() {
-    if (shortObserver) return shortObserver;
-    shortObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const card = entry.target;
-          const shortId = card.getAttribute("data-ytb-short-id");
-          if (!shortId) continue;
-          shortObserver?.unobserve(card);
-          if (resolvedShortDurations.has(shortId)) {
-            renderShortDurationBadge(card, resolvedShortDurations.get(shortId));
-            continue;
-          }
-          if (pendingShortIds.has(shortId)) continue;
-          pendingShortIds.add(shortId);
-          webext.runtime.sendMessage({
-            type: "FETCH_SHORT_DURATION",
-            videoId: shortId
-          }).then((res) => {
-            pendingShortIds.delete(shortId);
-            if (res && typeof res.durationSeconds === "number") {
-              resolvedShortDurations.set(shortId, res.durationSeconds);
-              renderShortDurationBadge(card, res.durationSeconds);
-              runFullSweep();
-            }
-          }).catch(() => {
-            pendingShortIds.delete(shortId);
-          });
-        }
-      },
-      { rootMargin: "200px" }
-    );
-    return shortObserver;
   }
   function restoreAllCards() {
     const cards = document.querySelectorAll("[data-ytb-filtered]");
@@ -1955,9 +2000,7 @@
       clearEarlyCutoffBar();
       return;
     }
-    if (!persistedState.policy.showShortDurationBadges) {
-      document.querySelectorAll(".yt-timefit-short-duration").forEach((el) => el.remove());
-    }
+    shortBadges.scan(persistedState.policy.showShortDurationBadges, snapshot.status === "active" || snapshot.status === "paused");
     const hideEndscreen = snapshot.status === "active" && snapshot.remainingMs !== null && snapshot.remainingMs > 0 && snapshot.remainingMs <= 3e4;
     if (hideEndscreen) {
       document.documentElement.setAttribute("data-ytb-hide-endscreen", "true");
@@ -1978,23 +2021,13 @@
       clearEarlyCutoffBar();
     }
     const cards = document.querySelectorAll(VIDEO_CARD_SELECTORS);
-    const observer = ensureShortObserver();
     let visibleSidebarCount = 0;
     let visibleRegularCount = 0;
     for (const card of cards) {
       if (card.parentElement?.closest(VIDEO_CARD_SELECTORS)) {
         continue;
       }
-      const { candidate, shortId } = extractCandidateFromCard(card);
-      if (shortId) {
-        card.setAttribute("data-ytb-short-id", shortId);
-        const cached = resolvedShortDurations.get(shortId);
-        if (cached !== void 0) {
-          renderShortDurationBadge(card, cached);
-        } else {
-          observer.observe(card);
-        }
-      }
+      const { candidate } = extractCandidateFromCard(card);
       const verdict = evaluateVideoCandidate(candidate, snapshot);
       if (verdict === "allow") {
         card.removeAttribute("data-ytb-filtered");
@@ -2200,7 +2233,7 @@
       if (seekOverrunTimer !== null) window.clearTimeout(seekOverrunTimer);
       if (modalTimerInterval !== null) window.clearInterval(modalTimerInterval);
       mutationObserver?.disconnect();
-      shortObserver?.disconnect();
+      shortBadges.disconnect();
     });
   }
   mountYouTubeFilterHost();
