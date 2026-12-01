@@ -34,12 +34,15 @@ function normalizeChannels(value) {
 var PREFERENCES_KEY = "timeTubePreferences";
 function normalizePreferences(value) {
   const raw = value && typeof value === "object" ? value : {};
-  return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
 }
 function patchPreferences(current, patch) {
   if (!patch || typeof patch !== "object") throw new Error("Invalid preferences");
   const raw = patch;
   if (raw.thumbnailMode !== void 0 && !["normal", "hide", "generic"].includes(raw.thumbnailMode)) throw new Error("Invalid thumbnail mode");
+  for (const key of ["focused", "hideHome", "hideShorts", "hideRelated", "hideEndscreen"]) {
+    if (raw[key] !== void 0 && typeof raw[key] !== "boolean") throw new Error("Invalid layout setting");
+  }
   if (raw.allowlistOnly !== void 0 && typeof raw.allowlistOnly !== "boolean") throw new Error("Invalid allowlist setting");
   for (const key of ["allowlist", "blocklist"]) {
     if (raw[key] !== void 0 && (!Array.isArray(raw[key]) || raw[key].length > 200 || normalizeChannels(raw[key]).length !== raw[key].length)) throw new Error("Use valid, unique channels (maximum 200 per list).");

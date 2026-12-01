@@ -12,13 +12,13 @@ test('missing display settings migrate safely and invalid writes are rejected', 
 
 test('thumbnail preferences are reversible without removing card titles or links', () => {
   const dom = new JSDOM('<ytd-video-renderer><a href="/watch?v=abc">Title</a></ytd-video-renderer>');
-  const previous = globalThis.document;
-  Object.assign(globalThis, { document: dom.window.document });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  Object.assign(globalThis, { document: dom.window.document, window: dom.window });
   try {
     for (const thumbnailMode of ['hide', 'generic', 'normal'] as const) {
       applyDisplayPreferences({ ...normalizePreferences(null), thumbnailMode });
       assert.equal(document.documentElement.getAttribute('data-timetube-thumbnails'), thumbnailMode === 'normal' ? null : thumbnailMode);
       assert.equal(document.querySelector('a')?.textContent, 'Title');
     }
-  } finally { Object.assign(globalThis, { document: previous }); dom.window.close(); }
+  } finally { Object.assign(globalThis, previous); dom.window.close(); }
 });

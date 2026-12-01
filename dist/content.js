@@ -115,10 +115,10 @@
 
   // src/core/preferences.ts
   var PREFERENCES_KEY = "timeTubePreferences";
-  var DEFAULT_PREFERENCES = { version: 1, thumbnailMode: "normal", allowlistOnly: false, allowlist: [], blocklist: [] };
+  var DEFAULT_PREFERENCES = { version: 1, focused: false, hideHome: false, hideShorts: true, hideRelated: true, hideEndscreen: true, thumbnailMode: "normal", allowlistOnly: false, allowlist: [], blocklist: [] };
   function normalizePreferences(value) {
     const raw = value && typeof value === "object" ? value : {};
-    return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+    return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
   }
 
   // src/shared/preferences.ts
@@ -153,7 +153,8 @@
     section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
-    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
+    <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
     <p data-preference-error role="alert" hidden></p>`;
     root.append(section);
     const select = section.querySelector("[data-thumbnails]");
@@ -167,8 +168,22 @@
         error.hidden = false;
       }
     });
+    const layout = section.querySelector("[data-layout]");
     const stop = watchPreferences((prefs) => {
       select.value = prefs.thumbnailMode;
+      layout.value = prefs.focused ? "focused" : "regular";
+    });
+    layout.addEventListener("change", async () => {
+      layout.disabled = true;
+      try {
+        await updatePreferences({ focused: layout.value === "focused" });
+        error.hidden = true;
+      } catch {
+        error.textContent = "Could not save layout. Try again.";
+        error.hidden = false;
+      } finally {
+        layout.disabled = false;
+      }
     });
     select.addEventListener("change", async () => {
       select.disabled = true;
@@ -187,6 +202,17 @@
 
   // src/content/display.ts
   function applyDisplayPreferences(preferences2) {
+    const flags = {
+      home: preferences2.hideHome && window.location.pathname === "/",
+      shorts: preferences2.hideShorts,
+      related: preferences2.hideRelated,
+      endscreen: preferences2.hideEndscreen
+    };
+    for (const [name, hidden] of Object.entries(flags)) {
+      const attribute = `data-timetube-focus-${name}`;
+      if (preferences2.focused && hidden) document.documentElement.setAttribute(attribute, "true");
+      else document.documentElement.removeAttribute(attribute);
+    }
     if (preferences2.thumbnailMode === "normal") document.documentElement.removeAttribute("data-timetube-thumbnails");
     else document.documentElement.setAttribute("data-timetube-thumbnails", preferences2.thumbnailMode);
   }
@@ -1987,6 +2013,7 @@
     if (banner) banner.remove();
   }
   function nudgeInfiniteScrollIfSparse(visibleRegularVideos) {
+    if (preferences.focused || preferences.allowlistOnly || preferences.blocklist.length) return;
     if (isWatchPage() || isShortsPage()) return;
     if (visibleRegularVideos >= 6) {
       consecutiveScrollNudges = 0;
@@ -2169,6 +2196,7 @@
   }
   function runFullSweep() {
     scheduleBlocked = scheduleRestrictsAccess();
+    applyDisplayPreferences(preferences);
     syncHoverPreviewPolicy();
     applyChannelPreferences(preferences);
     const snapshot = getCurrentSnapshot();
@@ -2227,7 +2255,7 @@
       const verdict = evaluateVideoCandidate(candidate, snapshot);
       if (verdict === "allow") {
         card.removeAttribute("data-ytb-filtered");
-        if (candidate.kind === "video") {
+        if (candidate.kind === "video" && !card.hasAttribute("data-timetube-channel-hidden")) {
           visibleRegularCount += 1;
         }
         if (card.closest("#related, #secondary")) {

@@ -34,7 +34,7 @@ function normalizeChannels(value) {
 var PREFERENCES_KEY = "timeTubePreferences";
 function normalizePreferences(value) {
   const raw = value && typeof value === "object" ? value : {};
-  return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
 }
 
 // src/shared/webext.ts
@@ -73,7 +73,8 @@ function mountPreferencesControls(root, prefix = "tt") {
   section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
-    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
+    <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
     <p data-preference-error role="alert" hidden></p>`;
   root.append(section);
   const select = section.querySelector("[data-thumbnails]");
@@ -87,8 +88,22 @@ function mountPreferencesControls(root, prefix = "tt") {
       error.hidden = false;
     }
   });
+  const layout = section.querySelector("[data-layout]");
   const stop = watchPreferences((prefs) => {
     select.value = prefs.thumbnailMode;
+    layout.value = prefs.focused ? "focused" : "regular";
+  });
+  layout.addEventListener("change", async () => {
+    layout.disabled = true;
+    try {
+      await updatePreferences({ focused: layout.value === "focused" });
+      error.hidden = true;
+    } catch {
+      error.textContent = "Could not save layout. Try again.";
+      error.hidden = false;
+    } finally {
+      layout.disabled = false;
+    }
   });
   select.addEventListener("change", async () => {
     select.disabled = true;

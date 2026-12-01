@@ -1,3 +1,4 @@
+import type { Preferences } from '../core/preferences';
 import { channelKey } from '../core/channels';
 import { watchPreferences, updatePreferences } from '../shared/preferences';
 import { webext } from '../shared/webext';
@@ -9,6 +10,7 @@ async function send(message: unknown): Promise<void> {
 }
 watchPreferences((prefs) => {
   only.checked = prefs.allowlistOnly;
+  document.querySelectorAll<HTMLInputElement>('[data-focus]').forEach((input) => { input.checked = Boolean(prefs[input.dataset.focus as keyof Preferences]); });
   for (const list of ['allowlist', 'blocklist'] as const) {
     const root = document.getElementById(list)!;
     root.replaceChildren();
@@ -48,3 +50,13 @@ document.getElementById('channel-form')!.addEventListener('submit', async (event
   } catch { status.textContent = 'Could not add channel. Check the 200-channel limit and retry.'; }
   finally { button.disabled = false; }
 });
+
+for (const input of document.querySelectorAll<HTMLInputElement>('[data-focus]')) {
+  input.addEventListener('change', async () => {
+    input.disabled = true;
+    const message = document.getElementById('layout-status')!;
+    try { await updatePreferences({ [input.dataset.focus!]: input.checked }); message.textContent = 'Layout saved.'; }
+    catch { input.checked = !input.checked; message.textContent = 'Could not save layout. Try again.'; }
+    finally { input.disabled = false; }
+  });
+}

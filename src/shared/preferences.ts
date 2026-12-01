@@ -27,7 +27,8 @@ export function mountPreferencesControls(root: HTMLElement, prefix = 'tt'): void
   section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
-    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
+    <label class="${prefix}-setting-row"><span>Layout</span><select data-layout class="${prefix}-select"><option value="regular">Regular</option><option value="focused">Focused</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Customize layout &amp; channels</button>
     <p data-preference-error role="alert" hidden></p>`;
   root.append(section);
   const select = section.querySelector<HTMLSelectElement>('[data-thumbnails]')!;
@@ -38,7 +39,14 @@ export function mountPreferencesControls(root: HTMLElement, prefix = 'tt'): void
       if (result?.error) throw new Error(result.error);
     } catch { error.textContent = 'Could not open settings. Try again.'; error.hidden = false; }
   });
-  const stop = watchPreferences((prefs) => { select.value = prefs.thumbnailMode; });
+  const layout = section.querySelector<HTMLSelectElement>('[data-layout]')!;
+  const stop = watchPreferences((prefs) => { select.value = prefs.thumbnailMode; layout.value = prefs.focused ? 'focused' : 'regular'; });
+  layout.addEventListener('change', async () => {
+    layout.disabled = true;
+    try { await updatePreferences({ focused: layout.value === 'focused' }); error.hidden = true; }
+    catch { error.textContent = 'Could not save layout. Try again.'; error.hidden = false; }
+    finally { layout.disabled = false; }
+  });
   select.addEventListener('change', async () => {
     select.disabled = true;
     try { await updatePreferences({ thumbnailMode: select.value as Preferences['thumbnailMode'] }); error.hidden = true; }

@@ -34,7 +34,7 @@ function normalizeChannels(value) {
 var PREFERENCES_KEY = "timeTubePreferences";
 function normalizePreferences(value) {
   const raw = value && typeof value === "object" ? value : {};
-  return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  return { version: 1, focused: raw.focused === true, hideHome: raw.hideHome === true, hideShorts: raw.hideShorts !== false, hideRelated: raw.hideRelated !== false, hideEndscreen: raw.hideEndscreen !== false, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
 }
 
 // src/shared/webext.ts
@@ -77,6 +77,9 @@ async function send(message) {
 }
 watchPreferences((prefs) => {
   only.checked = prefs.allowlistOnly;
+  document.querySelectorAll("[data-focus]").forEach((input) => {
+    input.checked = Boolean(prefs[input.dataset.focus]);
+  });
   for (const list of ["allowlist", "blocklist"]) {
     const root = document.getElementById(list);
     root.replaceChildren();
@@ -136,4 +139,19 @@ document.getElementById("channel-form").addEventListener("submit", async (event)
     button.disabled = false;
   }
 });
+for (const input of document.querySelectorAll("[data-focus]")) {
+  input.addEventListener("change", async () => {
+    input.disabled = true;
+    const message = document.getElementById("layout-status");
+    try {
+      await updatePreferences({ [input.dataset.focus]: input.checked });
+      message.textContent = "Layout saved.";
+    } catch {
+      input.checked = !input.checked;
+      message.textContent = "Could not save layout. Try again.";
+    } finally {
+      input.disabled = false;
+    }
+  });
+}
 //# sourceMappingURL=preferences.js.map

@@ -970,6 +970,7 @@ function restoreAllCards(): void {
 }
 
 function nudgeInfiniteScrollIfSparse(visibleRegularVideos: number): void {
+  if (preferences.focused || preferences.allowlistOnly || preferences.blocklist.length) return;
   if (isWatchPage() || isShortsPage()) return;
   if (visibleRegularVideos >= 6) {
     consecutiveScrollNudges = 0;
@@ -1198,6 +1199,7 @@ function maybeShowLastExpiredNotice(): void {
 
 function runFullSweep(): void {
   scheduleBlocked = scheduleRestrictsAccess();
+  applyDisplayPreferences(preferences);
   syncHoverPreviewPolicy();
   applyChannelPreferences(preferences);
   const snapshot = getCurrentSnapshot();
@@ -1274,7 +1276,7 @@ function runFullSweep(): void {
     const verdict = evaluateVideoCandidate(candidate, snapshot);
     if (verdict === 'allow') {
       card.removeAttribute('data-ytb-filtered');
-      if (candidate.kind === 'video') {
+      if (candidate.kind === 'video' && !card.hasAttribute('data-timetube-channel-hidden')) {
         visibleRegularCount += 1;
       }
       if (card.closest('#related, #secondary')) {

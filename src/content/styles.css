@@ -820,3 +820,8 @@ html[data-timetube-thumbnails="generic"] :is(ytd-rich-item-renderer, ytd-video-r
 .timetube-channel-actions { font: 14px/1.5 system-ui; padding: 6px 0; color: var(--yt-spec-text-primary, inherit); }
 .timetube-channel-actions summary { cursor: pointer; }
 .timetube-channel-actions button { font: inherit; cursor: pointer; border: 1px solid #64748b; border-radius: 5px; padding: 4px 8px; margin: 4px; background: var(--yt-spec-badge-chip-background, #eee); color: inherit; }
+
+html[data-timetube-focus-home="true"] :is(ytd-browse[page-subtype="home"] #contents, ytm-browse ytm-rich-grid-renderer) { display: none !important; }
+html[data-timetube-focus-shorts="true"] :is(ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], ytm-reel-shelf-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2) { display: none !important; }
+html[data-timetube-focus-related="true"] :is(ytd-watch-flexy #related, ytm-watch ytm-item-section-renderer[section-identifier="related-items"]) { display: none !important; }
+html[data-timetube-focus-endscreen="true"] :is(.ytp-endscreen-content, .ytp-ce-element, .ytp-videowall-still) { display: none !important; }
