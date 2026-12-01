@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TimeTube preferences</title><link rel="stylesheet" href="preferences.css"></head>
+<body><main><h1>TimeTube preferences</h1><p>These preferences apply even when no timer is running.</p>
+<section><h2>Channel filters</h2><label><input id="allowlist-only" type="checkbox"> Show only allowlisted channels</label>
+<p>Blocked channels always stay hidden, even if allowlisted. Cards without identifiable channel information remain visible. Handles are supported; channel IDs are more reliable if a creator changes their handle.</p>
+<form id="channel-form"><label>Channel URL, channel ID, or @handle <input id="channel-input" required maxlength="300" placeholder="@channel"></label><label>List <select id="channel-list"><option value="allowlist">Allowlist</option><option value="blocklist">Blocklist</option></select></label><button>Add channel</button></form>
+<p id="settings-status" role="status"></p><h3>Allowlist</h3><ul id="allowlist"></ul><h3>Blocklist</h3><ul id="blocklist"></ul></section>
+</main><script type="module" src="../dist/preferences.js"></script></body></html>

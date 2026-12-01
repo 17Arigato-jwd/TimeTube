@@ -1,3 +1,4 @@
+import { runPreferencesMessage } from './preferences';
 import { runScheduleMessage, type ScheduleMessage } from './schedule';
 import { SCHEDULE_KEY, type ScheduleState } from '../core/schedule';
 import { extractLengthSecondsFromHtml, formatApproxRemaining } from '../core/duration';
@@ -501,6 +502,10 @@ export function bootBackgroundSessionRuntime(): void {
   webext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== 'object' || !('type' in message)) {
       return false;
+    }
+    if (message.type === 'GET_PREFERENCES' || message.type === 'UPDATE_PREFERENCES' || message.type === 'ADD_CHANNEL' || message.type === 'REMOVE_CHANNEL' || message.type === 'OPEN_PREFERENCES') {
+      void runPreferencesMessage(message as Parameters<typeof runPreferencesMessage>[0]).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+      return true;
     }
     const request = message as RuntimeMessage;
     const response =
