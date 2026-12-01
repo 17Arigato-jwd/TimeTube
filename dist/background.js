@@ -1,6 +1,46 @@
+// src/core/preferences.ts
+var PREFERENCES_KEY = "timeTubePreferences";
+function normalizePreferences(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  return { version: 1, thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+}
+function patchPreferences(current, patch) {
+  if (!patch || typeof patch !== "object") throw new Error("Invalid preferences");
+  const raw = patch;
+  if (raw.thumbnailMode !== void 0 && !["normal", "hide", "generic"].includes(raw.thumbnailMode)) throw new Error("Invalid thumbnail mode");
+  return normalizePreferences({ ...current, ...raw });
+}
+
+// src/shared/webext.ts
+var rawApi = globalThis.browser ?? globalThis.chrome;
+var webext = rawApi;
+
+// src/background/preferences.ts
+var queue = Promise.resolve();
+function runPreferencesMessage(message) {
+  const next = queue.then(async () => {
+    const stored = await webext.storage.local.get(PREFERENCES_KEY);
+    const current = normalizePreferences(stored[PREFERENCES_KEY]);
+    if (message.type === "GET_PREFERENCES") return current;
+    const updated = patchPreferences(current, message.patch);
+    await webext.storage.local.set({ [PREFERENCES_KEY]: updated });
+    return updated;
+  });
+  queue = next.catch(() => void 0);
+  return next;
+}
+
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {
@@ -289,10 +329,6 @@ function resolveScheduledStart(state, spec, now, choice) {
   }
   return { kind: "start", endsAtMs, schedule: { ...state, usage } };
 }
-
-// src/shared/webext.ts
-var rawApi = globalThis.browser ?? globalThis.chrome;
-var webext = rawApi;
 
 // src/background/schedule.ts
 var samples = /* @__PURE__ */ new Map();
@@ -846,6 +882,10 @@ function bootBackgroundSessionRuntime() {
   webext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object" || !("type" in message)) {
       return false;
+    }
+    if (message.type === "GET_PREFERENCES" || message.type === "UPDATE_PREFERENCES") {
+      void runPreferencesMessage(message).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+      return true;
     }
     const request = message;
     const response = request.type === "SAVE_SCHEDULE" || request.type === "SCHEDULE_SAMPLE" || request.type === "START_SCHEDULED_SESSION" ? handleScheduleMessage(request, _sender) : handleMessage(request);
