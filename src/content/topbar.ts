@@ -166,7 +166,7 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Show duration on Shorts</span>
+        <span>Show duration on Shorts (also without a timer)</span>
         <span class="yt-tt-switch">
           <input id="yt-tt-show-durations" type="checkbox" checked />
           <span class="yt-tt-switch-track"><span class="yt-tt-switch-knob"></span></span>
