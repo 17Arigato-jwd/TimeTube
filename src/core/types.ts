@@ -3,7 +3,7 @@ import type { ScheduleChoice, ScheduleRule } from './schedule';
 export type BudgetSpec =
   | { mode: 'countdown'; durationMinutes: number }
   | { mode: 'until'; endTime: string } // Local 24-hour "HH:MM"
-  | { mode: 'maxLength'; maxMinutes: number };
+  | { mode: 'maxLength'; maxMinutes: number; minMinutes?: number };
 
 export type ShortsMode =
   | 'redirectToWatch'   // Toggle ON: open Shorts in standard /watch?v= player

@@ -1,6 +1,14 @@
 // src/core/policy.ts
+function videoLengthError(min, max) {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 240) {
+    return "Use whole minutes: minimum 0 or more, maximum 1\u2013240.";
+  }
+  return min > max ? "Minimum video length cannot exceed the maximum." : null;
+}
 function resolveBudgetBounds(spec, nowMs) {
   if (spec.mode === "maxLength") {
+    const error = videoLengthError(spec.minMinutes ?? 0, spec.maxMinutes);
+    if (error) throw new Error(error);
     return { startedAtMs: nowMs, endsAtMs: null };
   }
   if (spec.mode === "countdown") {

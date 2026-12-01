@@ -1,3 +1,4 @@
+import { videoLengthError, formatVideoRange } from '../core/policy';
 import { EMPTY_SCHEDULE, type ScheduleState, type ScheduledStartResponse } from '../core/schedule';
 import { bindScheduleStrip } from '../shared/schedule-strip';
 import { formatMs } from '../shared/clock';
@@ -122,6 +123,9 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
           <span>Max video length (min)</span>
           <input id="yt-tt-max-mins" type="number" min="1" max="240" value="15" class="yt-tt-input" />
         </label>
+        <label class="yt-tt-field-row"><span>Min video length (min)</span>
+          <input id="yt-tt-min-mins" type="number" min="0" max="240" value="0" class="yt-tt-input" aria-label="Minimum video length in minutes, zero disables the minimum" />
+        </label>
       </div>
 
       <button id="yt-tt-start" aria-describedby="yt-tt-start-message" type="button" class="yt-tt-pill-btn yt-tt-pill-primary yt-tt-full">Start session</button>
@@ -150,7 +154,7 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Videos over limit</span>
+        <span>Videos outside limits</span>
         <select id="yt-tt-exceed-action" class="yt-tt-select">
           <option value="hide">Hide</option>
           <option value="dim">Dim</option>
@@ -166,7 +170,7 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
       </label>
 
       <label class="yt-tt-setting-row">
-        <span>Show duration on Shorts</span>
+        <span>Show duration on Shorts (also without a timer)</span>
         <span class="yt-tt-switch">
           <input id="yt-tt-show-durations" type="checkbox" checked />
           <span class="yt-tt-switch-track"><span class="yt-tt-switch-knob"></span></span>
@@ -257,7 +261,8 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
   pop.querySelector<HTMLButtonElement>('#yt-tt-start')?.addEventListener('click', async () => {
     const countdownVal = Number(countdownInput?.value || 25);
     const untilVal = pop.querySelector<HTMLInputElement>('#yt-tt-until-time')?.value || getDefaultEndTime();
-    const maxVal = Number(pop.querySelector<HTMLInputElement>('#yt-tt-max-mins')?.value || 15);
+    const maxVal = Number(pop.querySelector<HTMLInputElement>('#yt-tt-max-mins')?.value);
+    const minVal = Number(pop.querySelector<HTMLInputElement>('#yt-tt-min-mins')?.value);
 
     let spec: BudgetSpec;
     if (selectedMode === 'countdown') {
@@ -265,7 +270,14 @@ function buildPopover(onStateChange: (next: PersistedSessionState) => void): HTM
     } else if (selectedMode === 'until') {
       spec = { mode: 'until', endTime: untilVal };
     } else {
-      spec = { mode: 'maxLength', maxMinutes: Math.max(1, maxVal) };
+      const error = videoLengthError(minVal, maxVal);
+      if (error) {
+        const message = pop.querySelector<HTMLElement>('#yt-tt-start-message')!;
+        message.textContent = error;
+        message.hidden = false;
+        return;
+      }
+      spec = { mode: 'maxLength', maxMinutes: maxVal, minMinutes: minVal };
     }
 
     const status = pop.querySelector<HTMLElement>('#yt-tt-start-message')!;
@@ -479,7 +491,7 @@ function updatePopoverUI(pop: HTMLElement, state: PersistedSessionState): void {
       pill.className = status === 'paused' ? 'yt-tt-status yt-tt-status-paused' : 'yt-tt-status yt-tt-status-active';
       activeBanner.classList.remove('yt-tt-hidden');
       if (state.spec?.mode === 'maxLength') {
-        remainingEl.textContent = `≤ ${state.spec.maxMinutes}m`;
+        remainingEl.textContent = formatVideoRange(state.spec);
         extendBtn.classList.add('yt-tt-hidden');
       } else {
         remainingEl.textContent = remainingMs !== null ? formatMs(remainingMs) : '--:--';

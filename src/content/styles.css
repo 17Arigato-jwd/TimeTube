@@ -808,3 +808,5 @@ html[data-ytb-hide-endscreen="true"] ytd-watch-next-secondary-results-renderer {
 @media (forced-colors: active) {
   .yt-tt-schedule-link > span { color: ButtonText; }
 }
+
+.yt-timefit-badge-host { position: relative; }

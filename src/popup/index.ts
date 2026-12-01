@@ -1,7 +1,7 @@
 import { formatMs } from '../shared/clock';
 import { initSchedulePopup, renderSchedule, startScheduledSession } from './schedule';
 import { getDefaultEndTime } from '../core/duration';
-import { buildSessionSnapshot } from '../core/policy';
+import { buildSessionSnapshot, videoLengthError, formatVideoRange } from '../core/policy';
 import { BudgetSpec, PersistedSessionState } from '../core/types';
 import { webext } from '../shared/webext';
 
@@ -66,7 +66,7 @@ function renderState(state: PersistedSessionState): void {
     activeBanner.classList.remove('hidden');
 
     if (state.spec?.mode === 'maxLength') {
-      remainingDisplay.textContent = `≤ ${state.spec.maxMinutes}m`;
+      remainingDisplay.textContent = formatVideoRange(state.spec);
       extendBtn.classList.add('hidden');
     } else {
       remainingDisplay.textContent = remainingMs !== null ? formatMs(remainingMs) : '--:--';
@@ -146,7 +146,14 @@ async function initPopup(): Promise<void> {
     } else if (selectedMode === 'until') {
       spec = { mode: 'until', endTime: untilInput.value || getDefaultEndTime() };
     } else {
-      spec = { mode: 'maxLength', maxMinutes: Math.max(1, Number(maxLengthInput.value) || 15) };
+      const minMinutes = Number((document.getElementById('min-length-mins') as HTMLInputElement).value);
+      const maxMinutes = Number(maxLengthInput.value);
+      const error = videoLengthError(minMinutes, maxMinutes);
+      const message = document.getElementById('session-start-error')!;
+      message.textContent = error ?? '';
+      message.classList.toggle('hidden', !error);
+      if (error) return;
+      spec = { mode: 'maxLength', maxMinutes, minMinutes };
     }
 
     await startScheduledSession(spec);
