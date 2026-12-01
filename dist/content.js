@@ -1,16 +1,125 @@
 "use strict";
 (() => {
-  // src/core/preferences.ts
-  var PREFERENCES_KEY = "timeTubePreferences";
-  var DEFAULT_PREFERENCES = { version: 1, thumbnailMode: "normal" };
-  function normalizePreferences(value) {
-    const raw = value && typeof value === "object" ? value : {};
-    return { version: 1, thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  // src/content/cards.ts
+  var VIDEO_CARD_SELECTORS = [
+    "ytd-rich-item-renderer",
+    "ytd-video-renderer",
+    "ytd-compact-video-renderer",
+    "ytd-grid-video-renderer",
+    "yt-lockup-view-model",
+    "ytm-shorts-lockup-view-model",
+    "ytm-shorts-lockup-view-model-v2",
+    "ytd-reel-item-renderer",
+    "ytm-video-with-context-renderer",
+    "ytm-compact-video-renderer"
+  ].join(", ");
+  function videoCards() {
+    return [...document.querySelectorAll(VIDEO_CARD_SELECTORS)].filter((card) => !card.querySelector(VIDEO_CARD_SELECTORS));
+  }
+
+  // src/core/channels.ts
+  function channelKey(value) {
+    let text = value.trim();
+    try {
+      if (/^https?:/i.test(text)) {
+        const url = new URL(text);
+        if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+        text = url.pathname;
+      }
+      text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+    } catch {
+      return null;
+    }
+    if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+    else if (text.startsWith("@")) text = text.split("/")[0];
+    if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+    if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+    return null;
+  }
+  function normalizeChannels(value) {
+    if (!Array.isArray(value)) return [];
+    const entries = /* @__PURE__ */ new Map();
+    for (const item of value.slice(0, 200)) {
+      if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+      const key = channelKey(item.key);
+      if (!key) continue;
+      const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+      entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+    }
+    return [...entries.values()];
+  }
+  function channelAllowed(keys, allowlist, blocklist, onlyAllowed) {
+    if (!keys.length) return true;
+    const matches = (entry) => keys.some((key) => entry.key === key || entry.aliases.includes(key));
+    if (blocklist.some(matches)) return false;
+    return !onlyAllowed || allowlist.some(matches);
   }
 
   // src/shared/webext.ts
   var rawApi = globalThis.browser ?? globalThis.chrome;
   var webext = rawApi;
+
+  // src/content/channels.ts
+  function channelFromCard(card) {
+    const links = [...card.querySelectorAll('a[href*="/channel/"], a[href*="/@"]')];
+    const keys = [...new Set(links.map((link) => channelKey(link.getAttribute("href") ?? "")).filter((key2) => !!key2))];
+    if (!keys.length) return null;
+    const key = keys.find((value) => value.startsWith("UC")) ?? keys[0];
+    return { key, aliases: keys, name: links.map((link) => link.textContent?.trim()).find(Boolean)?.slice(0, 100) ?? key };
+  }
+  function applyChannelPreferences(prefs) {
+    for (const card of videoCards()) {
+      const channel = channelFromCard(card);
+      const hidden = !channelAllowed(channel?.aliases ?? [], prefs.allowlist, prefs.blocklist, prefs.allowlistOnly);
+      if (hidden) card.setAttribute("data-timetube-channel-hidden", "true");
+      else card.removeAttribute("data-timetube-channel-hidden");
+      let controls = card.querySelector(":scope > .timetube-channel-actions");
+      if (controls && controls.dataset.channel !== channel?.key) {
+        controls.remove();
+        controls = null;
+      }
+      if (!channel || controls || card.closest("a")) continue;
+      const details = document.createElement("details");
+      details.className = "timetube-channel-actions";
+      details.dataset.channel = channel.key;
+      const summary = document.createElement("summary");
+      summary.textContent = "Channel filters";
+      summary.setAttribute("aria-label", `Channel filters for ${channel.name}`);
+      details.append(summary);
+      for (const [list, label] of [["allowlist", "Allow channel"], ["blocklist", "Block channel"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          button.disabled = true;
+          try {
+            const current = channelFromCard(card);
+            if (!current) throw new Error("Channel information unavailable");
+            const result = await webext.runtime.sendMessage({ type: "ADD_CHANNEL", list, channel: current });
+            if (result?.error) throw new Error(result.error);
+            button.textContent = "Added";
+          } catch {
+            button.textContent = "Could not save. Retry";
+          } finally {
+            button.disabled = false;
+          }
+        });
+        details.append(button);
+      }
+      details.addEventListener("click", (event) => event.stopPropagation());
+      card.append(details);
+    }
+  }
+
+  // src/core/preferences.ts
+  var PREFERENCES_KEY = "timeTubePreferences";
+  var DEFAULT_PREFERENCES = { version: 1, thumbnailMode: "normal", allowlistOnly: false, allowlist: [], blocklist: [] };
+  function normalizePreferences(value) {
+    const raw = value && typeof value === "object" ? value : {};
+    return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  }
 
   // src/shared/preferences.ts
   async function updatePreferences(patch) {
@@ -44,10 +153,20 @@
     section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
     <p data-preference-error role="alert" hidden></p>`;
     root.append(section);
     const select = section.querySelector("[data-thumbnails]");
     const error = section.querySelector("[data-preference-error]");
+    section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
+      try {
+        const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });
+        if (result?.error) throw new Error(result.error);
+      } catch {
+        error.textContent = "Could not open settings. Try again.";
+        error.hidden = false;
+      }
+    });
     const stop = watchPreferences((prefs) => {
       select.value = prefs.thumbnailMode;
     });
@@ -1104,18 +1223,6 @@
   var STATE_KEY = "ytTimeFitSessionState";
   var AUTOPLAY_HELP_URL = "https://support.google.com/youtube/answer/6327615";
   var SWEEP_INTERVAL_MS = 4e3;
-  var VIDEO_CARD_SELECTORS = [
-    "ytd-rich-item-renderer",
-    "ytd-video-renderer",
-    "ytd-compact-video-renderer",
-    "ytd-grid-video-renderer",
-    "yt-lockup-view-model",
-    "ytm-shorts-lockup-view-model",
-    "ytm-shorts-lockup-view-model-v2",
-    "ytd-reel-item-renderer",
-    "ytm-video-with-context-renderer",
-    "ytm-compact-video-renderer"
-  ].join(", ");
   var DURATION_BADGE_SELECTORS = [
     "ytd-thumbnail-overlay-time-status-renderer #text",
     "ytd-thumbnail-overlay-time-status-renderer .badge-shape-wiz__text",
@@ -2063,6 +2170,7 @@
   function runFullSweep() {
     scheduleBlocked = scheduleRestrictsAccess();
     syncHoverPreviewPolicy();
+    applyChannelPreferences(preferences);
     const snapshot = getCurrentSnapshot();
     if (expiredScreenRendered && snapshot.status !== "expired") {
       window.location.reload();
@@ -2111,13 +2219,10 @@
     } else {
       clearEarlyCutoffBar();
     }
-    const cards = document.querySelectorAll(VIDEO_CARD_SELECTORS);
+    const cards = videoCards();
     let visibleSidebarCount = 0;
     let visibleRegularCount = 0;
     for (const card of cards) {
-      if (card.parentElement?.closest(VIDEO_CARD_SELECTORS)) {
-        continue;
-      }
       const { candidate } = extractCandidateFromCard(card);
       const verdict = evaluateVideoCandidate(candidate, snapshot);
       if (verdict === "allow") {

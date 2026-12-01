@@ -1,3 +1,5 @@
+import { videoCards } from './cards';
+import { applyChannelPreferences } from './channels';
 import { DEFAULT_PREFERENCES } from '../core/preferences';
 import { watchPreferences } from '../shared/preferences';
 import { applyDisplayPreferences } from './display';
@@ -30,18 +32,7 @@ const STATE_KEY = 'ytTimeFitSessionState';
 const AUTOPLAY_HELP_URL = 'https://support.google.com/youtube/answer/6327615';
 const SWEEP_INTERVAL_MS = 4_000;
 
-const VIDEO_CARD_SELECTORS = [
-  'ytd-rich-item-renderer',
-  'ytd-video-renderer',
-  'ytd-compact-video-renderer',
-  'ytd-grid-video-renderer',
-  'yt-lockup-view-model',
-  'ytm-shorts-lockup-view-model',
-  'ytm-shorts-lockup-view-model-v2',
-  'ytd-reel-item-renderer',
-  'ytm-video-with-context-renderer',
-  'ytm-compact-video-renderer',
-].join(', ');
+
 
 const DURATION_BADGE_SELECTORS = [
   'ytd-thumbnail-overlay-time-status-renderer #text',
@@ -1208,6 +1199,7 @@ function maybeShowLastExpiredNotice(): void {
 function runFullSweep(): void {
   scheduleBlocked = scheduleRestrictsAccess();
   syncHoverPreviewPolicy();
+  applyChannelPreferences(preferences);
   const snapshot = getCurrentSnapshot();
 
   if (expiredScreenRendered && snapshot.status !== 'expired') {
@@ -1271,14 +1263,11 @@ function runFullSweep(): void {
     clearEarlyCutoffBar();
   }
 
-  const cards = document.querySelectorAll<HTMLElement>(VIDEO_CARD_SELECTORS);
+  const cards = videoCards();
   let visibleSidebarCount = 0;
   let visibleRegularCount = 0;
 
   for (const card of cards) {
-    if (card.parentElement?.closest(VIDEO_CARD_SELECTORS)) {
-      continue;
-    }
 
     const { candidate } = extractCandidateFromCard(card);
 

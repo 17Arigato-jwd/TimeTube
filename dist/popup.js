@@ -1,8 +1,40 @@
+// src/core/channels.ts
+function channelKey(value) {
+  let text = value.trim();
+  try {
+    if (/^https?:/i.test(text)) {
+      const url = new URL(text);
+      if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) return null;
+      text = url.pathname;
+    }
+    text = decodeURIComponent(text).split(/[?#]/)[0].replace(/^\//, "").replace(/\/$/, "");
+  } catch {
+    return null;
+  }
+  if (text.startsWith("channel/")) text = text.slice(8).split("/")[0];
+  else if (text.startsWith("@")) text = text.split("/")[0];
+  if (/^UC[a-zA-Z0-9_-]{22}$/.test(text)) return text;
+  if (/^@[\p{L}\p{N}_.-]{1,100}$/u.test(text)) return text.toLocaleLowerCase("en-US");
+  return null;
+}
+function normalizeChannels(value) {
+  if (!Array.isArray(value)) return [];
+  const entries = /* @__PURE__ */ new Map();
+  for (const item of value.slice(0, 200)) {
+    if (!item || typeof item !== "object" || typeof item.key !== "string") continue;
+    const key = channelKey(item.key);
+    if (!key) continue;
+    const aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === "string").map(channelKey).filter((a) => !!a) : [];
+    entries.set(key, { key, name: typeof item.name === "string" ? item.name.slice(0, 100) : key, aliases: [.../* @__PURE__ */ new Set([key, ...aliases])].slice(0, 5) });
+  }
+  return [...entries.values()];
+}
+
 // src/core/preferences.ts
 var PREFERENCES_KEY = "timeTubePreferences";
 function normalizePreferences(value) {
   const raw = value && typeof value === "object" ? value : {};
-  return { version: 1, thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
+  return { version: 1, allowlistOnly: raw.allowlistOnly === true, allowlist: normalizeChannels(raw.allowlist), blocklist: normalizeChannels(raw.blocklist), thumbnailMode: ["normal", "hide", "generic"].includes(raw.thumbnailMode ?? "") ? raw.thumbnailMode : "normal" };
 }
 
 // src/shared/webext.ts
@@ -41,10 +73,20 @@ function mountPreferencesControls(root, prefix = "tt") {
   section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
     <p data-preference-error role="alert" hidden></p>`;
   root.append(section);
   const select = section.querySelector("[data-thumbnails]");
   const error = section.querySelector("[data-preference-error]");
+  section.querySelector("[data-open-preferences]").addEventListener("click", async () => {
+    try {
+      const result = await webext.runtime.sendMessage({ type: "OPEN_PREFERENCES" });
+      if (result?.error) throw new Error(result.error);
+    } catch {
+      error.textContent = "Could not open settings. Try again.";
+      error.hidden = false;
+    }
+  });
   const stop = watchPreferences((prefs) => {
     select.value = prefs.thumbnailMode;
   });

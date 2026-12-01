@@ -503,8 +503,8 @@ export function bootBackgroundSessionRuntime(): void {
     if (!message || typeof message !== 'object' || !('type' in message)) {
       return false;
     }
-    if (message.type === 'GET_PREFERENCES' || message.type === 'UPDATE_PREFERENCES') {
-      void runPreferencesMessage(message as { type: string; patch?: unknown }).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
+    if (message.type === 'GET_PREFERENCES' || message.type === 'UPDATE_PREFERENCES' || message.type === 'ADD_CHANNEL' || message.type === 'REMOVE_CHANNEL' || message.type === 'OPEN_PREFERENCES') {
+      void runPreferencesMessage(message as Parameters<typeof runPreferencesMessage>[0]).then(sendResponse).catch((error) => sendResponse({ error: String(error) }));
       return true;
     }
     const request = message as RuntimeMessage;

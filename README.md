@@ -8,7 +8,7 @@
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Cross-Browser](https://img.shields.io/badge/Browser-Chrome%20%7C%20Firefox%20%7C%20Edge%20%7C%20Brave-orange.svg)]()
 [![TypeScript](https://img.shields.io/badge/Language-TypeScript-3178C6.svg)](https://www.typescriptlang.org/)
-[![Version](https://img.shields.io/badge/Version-v1.3.4-purple.svg)]()
+[![Version](https://img.shields.io/badge/Version-v1.3.5-purple.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > **Never lose track of time on YouTube again.**
@@ -472,7 +472,7 @@ Before filing a bug report:
 
 When completing the [Bug Report form](https://github.com/17Arigato-jwd/TimeTube/issues/new?template=bug_report.yml), provide:
 - **Installation Source**: Firefox Add-ons (AMO), Chrome Web Store, Edge Add-ons, Opera Addons, unpacked source, or downloaded release ZIP.
-- **TimeTube & Browser Versions**: Extension version (`v1.3.4` or commit) and browser exact version (e.g., Chrome 131.0, Firefox 133.0).
+- **TimeTube & Browser Versions**: Extension version (`v1.3.5` or commit) and browser exact version (e.g., Chrome 131.0, Firefox 133.0).
 - **Operating System**: OS name and version (Windows 11, macOS Sequoia, Ubuntu 24.04, Android 15).
 - **Affected Feature & YouTube Page**: Select the functional component (Topbar Menu, Recommendation Pruning, Budget Modes, Overrun Guard, Shorts Guardrails, Silent Autoplay, Clean Takeover, Popup) and page location (Watch, Home, Search, Shorts, Mobile, or Global).
 - **Active Timer State**: Countdown, Clock End Time ("Until HH:MM"), Max Duration Cap, Paused, or Clean Takeover.
@@ -513,3 +513,7 @@ In **Max length**, set an optional minimum (0 disables it). Both bounds include 
 ### Thumbnail display
 
 Choose Normal, Hide, or Generic under Display preferences in either menu. This preference works without a timer. Hide removes the thumbnail region; Generic keeps a neutral placeholder and the video title/link. Hover previews are suppressed while imagery is hidden. Switching back to Normal restores YouTube imagery and the saved hover-preview preference.
+
+### Channel filters
+
+Open Channel filters from either TimeTube menu. Add a YouTube channel URL, channel ID, or @handle, or use Channel filters on a recommendation. Lists are local and limited to 200 channels each. Blocklist wins if a channel belongs to both lists. Enable allowlist-only to hide identifiable channels outside the allowlist; cards with no channel information stay visible. Stable channel IDs are preferred when available. Handles cannot automatically follow a rename when YouTube does not expose the channel ID. These filters control recommendations, not access to a directly opened video. Remove entries in the settings page.

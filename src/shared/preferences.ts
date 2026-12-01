@@ -27,10 +27,17 @@ export function mountPreferencesControls(root: HTMLElement, prefix = 'tt'): void
   section.innerHTML = `<h2 class="${prefix}-section-label">Display preferences</h2>
     <label class="${prefix}-setting-row"><span>Thumbnails</span><select data-thumbnails class="${prefix}-select">
     <option value="normal">Normal</option><option value="hide">Hide</option><option value="generic">Generic</option></select></label>
+    <button type="button" data-open-preferences class="${prefix}-pill-btn">Channel filters</button>
     <p data-preference-error role="alert" hidden></p>`;
   root.append(section);
   const select = section.querySelector<HTMLSelectElement>('[data-thumbnails]')!;
   const error = section.querySelector<HTMLElement>('[data-preference-error]')!;
+  section.querySelector('[data-open-preferences]')!.addEventListener('click', async () => {
+    try {
+      const result = await webext.runtime.sendMessage<{ error?: string }>({ type: 'OPEN_PREFERENCES' });
+      if (result?.error) throw new Error(result.error);
+    } catch { error.textContent = 'Could not open settings. Try again.'; error.hidden = false; }
+  });
   const stop = watchPreferences((prefs) => { select.value = prefs.thumbnailMode; });
   select.addEventListener('change', async () => {
     select.disabled = true;
